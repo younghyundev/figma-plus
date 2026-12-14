@@ -155,7 +155,21 @@ fn main() {
                                         .has_history());
                                     eprintln!("Closed tab captured");
                                 }
+                                memory::refresh(&app);
                                 let result = memory::sample(&app);
+                                let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
+                                let mut measured = 0;
+                                for w in app.webview_windows().into_values() {
+                                    let view =
+                                        tabs::native(&w).unwrap().tab().accessoryView(mtm).unwrap();
+                                    let label =
+                                        view.downcast_ref::<objc2_app_kit::NSTextField>().unwrap();
+                                    if label.stringValue().to_string().ends_with(" MiB") {
+                                        measured += 1;
+                                    }
+                                }
+                                assert!(measured >= result.count);
+                                eprintln!("RAM labels with readings={measured}");
                                 eprintln!(
                                     "WebContent processes={} MiB={}",
                                     result.count,
@@ -197,12 +211,15 @@ fn main() {
             if !probe {
                 let mut tick = 0;
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_secs(15));
-                    tick = (tick + 1) % 2;
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    tick = (tick + 1) % 6;
                     let app = handle.clone();
                     if handle
                         .run_on_main_thread(move || {
-                            tabs::snapshot(&app);
+                            memory::refresh(&app);
+                            if tick == 0 || tick == 3 {
+                                tabs::snapshot(&app);
+                            }
                             if tick == 0 {
                                 policy::sweep(&app, false)
                             }

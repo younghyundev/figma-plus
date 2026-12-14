@@ -1,5 +1,5 @@
 use objc2::{msg_send, runtime::AnyObject, sel};
-use objc2_app_kit::NSAlert;
+use objc2_app_kit::{NSAlert, NSColor, NSFont, NSTextField};
 use objc2_foundation::{MainThreadMarker, NSString};
 use std::{
     collections::HashMap,
@@ -52,6 +52,52 @@ fn footprint(pid: i32) -> Option<u64> {
     }
 }
 
+fn ram_text(bytes: Option<u64>) -> String {
+    match bytes {
+        Some(n) => format!("{} MiB", n >> 20),
+        None => "—".into(),
+    }
+}
+
+// Keep the RAM label separate from the page title, including pin and sleep markers.
+fn update_label(w: &WebviewWindow, bytes: Option<u64>) {
+    let Ok(native) = crate::tabs::native(w) else {
+        return;
+    };
+    let mtm = MainThreadMarker::new().expect("AppKit main thread");
+    let tab = native.tab();
+    let value = NSString::from_str(&ram_text(bytes));
+    if let Some(view) = tab.accessoryView(mtm) {
+        if let Some(label) = view.downcast_ref::<NSTextField>() {
+            if label.stringValue() != value {
+                label.setStringValue(&value);
+            }
+        }
+        return;
+    }
+    let label = NSTextField::labelWithString(&value, mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    label.sizeToFit();
+    tab.setAccessoryView(Some(&label));
+}
+
+fn reading(w: &WebviewWindow, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool) {
+    let Some(pid) = renderer(w) else {
+        return (None, false);
+    };
+    let shared = seen.contains_key(&pid);
+    (*seen.entry(pid).or_insert_with(|| footprint(pid)), shared)
+}
+
+pub fn refresh(app: &AppHandle) {
+    let mut seen = HashMap::new();
+    for w in app.webview_windows().into_values() {
+        let (bytes, _) = reading(&w, &mut seen);
+        update_label(&w, bytes);
+    }
+}
+
 pub struct Sample {
     pub bytes: u64,
     pub count: usize,
@@ -75,14 +121,12 @@ pub fn sample(app: &AppHandle) -> Sample {
             .lock()
             .unwrap()
             .contains_key(w.label());
-        let value = if let Some(pid) = renderer(&w) {
-            let shared = seen.contains_key(&pid);
-            match seen.entry(pid).or_insert_with(|| footprint(pid)) {
-                Some(n) => format!("{} MiB{}", *n >> 20, if shared { " (shared)" } else { "" }),
-                None => "Unavailable".to_owned(),
-            }
-        } else {
-            "Unavailable".to_owned()
+        let (bytes, shared) = reading(&w, &mut seen);
+        update_label(&w, bytes);
+        let value = match bytes {
+            Some(_) if shared => format!("{} (shared)", ram_text(bytes)),
+            Some(_) => ram_text(bytes),
+            None => "Unavailable".to_owned(),
         };
         let status = if sleeping { "Sleeping · " } else { "" };
         rows.push(format!("{status}{value}  ·  {name}"));
@@ -112,6 +156,12 @@ pub fn show(app: &AppHandle, budget: u64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tab_ram_uses_the_same_units_as_the_panel() {
+        assert_eq!(super::ram_text(Some(320 << 20)), "320 MiB");
+        assert_eq!(super::ram_text(Some(2 << 30)), "2048 MiB");
+        assert_eq!(super::ram_text(None), "—");
+    }
     #[test]
     fn reads_own_footprint() {
         assert!(super::footprint(std::process::id() as i32).unwrap() > 0);

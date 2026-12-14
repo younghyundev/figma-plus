@@ -28,6 +28,7 @@ The optional argument accepts a Figma HTTPS link, including a design file. The s
 | Control Tab or Control Shift Tab | Move forward or backward |
 | ⌘⇧O | Open a copied Figma HTTPS link in a new tab |
 
+Each native tab shows its WebContent RAM footprint in MiB on the right, refreshed every five seconds. A dash means no measurement is available. Tabs sharing one process show the same footprint. Use ⌘⇧M for the deduplicated total.
 The Tabs menu exposes the shortcuts. A webpage request for a new window with a recognized Figma document link opens a tab. Links clicked outside the app still use the system defaults.
 
 Every 15 seconds the app checks up to eight open tabs, prioritizing the focused tab and then pins. Unchanged snapshots skip disk access. It stores canonical document URLs containing file IDs in a user-only file at `~/Library/Application Support/dev.younghyun.canvaspreview/tabs.txt`. Names, fragments and query strings are omitted. Other locations restore as Files. Treat file IDs as private. Closing the last window can leave the last snapshot for the next launch. Restoring a session does not preserve tab order, zoom, selection or unsynced edits.
