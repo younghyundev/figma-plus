@@ -7,7 +7,7 @@ extern "C" {
 }
 pub fn background(w: &Tab, switch: bool) -> bool {
     if switch && w.selected() {
-        let _ = strip::cycle(w.app_handle(), 1);
+        let _ = strip::cycle_from(w, 1);
     }
     !w.selected()
 }

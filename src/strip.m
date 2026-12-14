@@ -11,8 +11,34 @@ static void fill(NSRect rect, NSColor *color) {
 static void separator(CGFloat x) {
     fill(NSMakeRect(x,0,1,38),gray(219,64));
 }
+static NSString *localized(NSString *en,NSString *ko) {
+    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
+}
+
+@interface FPControl : NSButton
+@property(strong) NSTrackingArea *area;
+@property BOOL over;
+@end
+@implementation FPControl
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_area) [self removeTrackingArea:_area];
+    _area=[[NSTrackingArea alloc] initWithRect:NSZeroRect options:NSTrackingActiveInKeyWindow |
+        NSTrackingInVisibleRect | NSTrackingMouseEnteredAndExited owner:self userInfo:nil];
+    [self addTrackingArea:_area];
+}
+- (void)mouseEntered:(NSEvent *)e {self.over=YES; self.needsDisplay=YES;}
+- (void)mouseExited:(NSEvent *)e {self.over=NO; self.needsDisplay=YES;}
+- (void)drawRect:(NSRect)rect {
+    if (self.over || self.highlighted) {
+        [(self.highlighted ? gray(210,76) : gray(224,58)) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:5 yRadius:5] fill];
+    }
+    [super drawRect:rect];
+}
+@end
 static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector) {
-    NSButton *b=[NSButton buttonWithTitle:@"" target:target action:selector];
+    NSButton *b=[FPControl buttonWithTitle:@"" target:target action:selector];
     b.bordered=NO;
     b.toolTip=hint;
     b.accessibilityLabel=hint;
@@ -28,6 +54,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @class FPCell;
 @interface FPStrip (Reorder)
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)event;
+- (NSMenu *)menuForTab:(FPCell *)tab;
 @end
 
 @interface FPCell : NSButton
@@ -52,9 +79,15 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)mouseEntered:(NSEvent *)event { self.hovering=YES; self.needsDisplay=YES; self.closeButton.hidden=NO; }
 - (void)mouseExited:(NSEvent *)event { self.hovering=NO; self.needsDisplay=YES; self.closeButton.hidden=!self.selectedTab; }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    return [(FPStrip *)self.target menuForTab:self];
+}
+- (void)rightMouseDown:(NSEvent *)event {
+    [NSMenu popUpContextMenu:[self menuForEvent:event] withEvent:event forView:self];
+}
 - (void)mouseDown:(NSEvent *)event {
     if (event.modifierFlags & NSEventModifierFlagControl) {
-        [NSMenu popUpContextMenu:self.menu withEvent:event forView:self];
+        [self rightMouseDown:event];
         return;
     }
     [(FPStrip *)self.target dragCell:self event:event];
@@ -67,13 +100,13 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.lineBreakMode=NSLineBreakByTruncatingTail;
     NSColor *ink=self.selectedTab || self.hovering ? NSColor.labelColor : NSColor.secondaryLabelColor;
-    NSDictionary *font=@{NSFontAttributeName:[NSFont systemFontOfSize:12 weight:NSFontWeightMedium],
+    NSDictionary *font=@{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
                          NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:style};
     NSDictionary *small=@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
                            NSForegroundColorAttributeName:NSColor.secondaryLabelColor};
     NSDictionary *colors=@{@"◆":NSColor.systemBlueColor,@"✳":NSColor.systemPurpleColor,@"▤":NSColor.systemOrangeColor};
     NSString *icon=self.symbol.length ? self.symbol : @"▱";
-    [icon drawAtPoint:NSMakePoint(10,10) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14],
+    [icon drawAtPoint:NSMakePoint(8,10) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14],
         NSForegroundColorAttributeName:colors[icon] ?: ink}];
     CGFloat right=width-27, rw=ceil([self.ram sizeWithAttributes:small].width);
     [self.ram drawAtPoint:NSMakePoint(right-rw,13) withAttributes:small];
@@ -81,7 +114,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     for (NSString *suffix in @[@" – Figma",@" - Figma",@" | Figma"]) {
         if ([display hasSuffix:suffix]) display=[display substringToIndex:display.length-suffix.length];
     }
-    [display drawInRect:NSMakeRect(30,11,MAX(1,right-rw-36),16) withAttributes:font];
+    [display drawInRect:NSMakeRect(32,12,MAX(1,right-rw-40),15) withAttributes:font];
 }
 @end
 
@@ -135,24 +168,53 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     if (event.clickCount==2) [self.window performZoom:nil];
     else [self.window performWindowDragWithEvent:event];
 }
+- (FPStrip *)otherStrip:(NSWindow *)window {
+    if (!window || window==self.window || !window.visible) return nil;
+    for (NSView *view in window.contentView.subviews) {
+        if ([view isKindOfClass:FPStrip.class] && ((FPStrip *)view).active) return (FPStrip *)view;
+    }
+    return nil;
+}
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)down {
     self.invoke(cell.identifier);
-    CGFloat x=down.locationInWindow.x;
+    NSPoint start=down.locationInWindow;
+    BOOL outside=NO;
+    CGFloat grab=[cell convertPoint:start fromView:nil].x;
     while (self.window) {
         NSEvent *e=[self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
-        if (!e || e.type==NSEventTypeLeftMouseUp) break;
-        if (fabs(e.locationInWindow.x-x)<4) continue;
-        [self.scroll.documentView autoscroll:e];
-        CGFloat pos=[self.scroll.documentView convertPoint:e.locationInWindow fromView:nil].x;
-        NSUInteger index=MIN(self.cells.count-1, (NSUInteger)MAX(0,floor(pos/MAX(1,NSWidth(cell.frame)))));
+        if (!e || ![self.cells containsObject:cell]) break;
+        NSPoint local=[self convertPoint:e.locationInWindow fromView:nil];
+        outside=self.cells.count>1 && !NSPointInRect(local,NSInsetRect(self.bounds,-20,-20));
+        cell.alphaValue=outside ? 0.48 : 1;
+        if (e.type==NSEventTypeLeftMouseUp) {
+            NSPoint screen=[self.window convertPointToScreen:e.locationInWindow];
+            NSInteger number=[NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0];
+            FPStrip *other=[self otherStrip:[NSApp windowWithWindowNumber:number]];
+            if (other && NSPointInRect(screen,[other.window convertRectToScreen:[other convertRect:other.bounds toView:nil]]))
+                self.invoke([NSString stringWithFormat:@"join/%@/%@",cell.key,other.active]);
+            else if (outside) self.invoke([@"detach/" stringByAppendingString:cell.key]);
+            break;
+        }
+        if (outside || fabs(e.locationInWindow.x-start.x)<4) continue;
+        NSView *doc=self.scroll.documentView;
+        [doc autoscroll:e];
+        CGFloat width=MAX(1,NSWidth(cell.frame));
+        CGFloat left=MIN(NSWidth(doc.bounds)-width,MAX(0,[doc convertPoint:e.locationInWindow fromView:nil].x-grab));
+        NSUInteger index=MIN(self.cells.count-1,(NSUInteger)floor(left/width+0.5));
         NSUInteger from=[self.cells indexOfObjectIdenticalTo:cell];
-        if (from==NSNotFound || from==index) continue;
-        [self.cells removeObjectAtIndex:from];
-        [self.cells insertObject:cell atIndex:index];
-        self.invoke([NSString stringWithFormat:@"move/%@/%lu",cell.key,(unsigned long)index]);
-        self.needsLayout=YES;
-        [self layoutSubtreeIfNeeded];
+        if (from!=index) {
+            [self.cells removeObjectAtIndex:from];
+            [self.cells insertObject:cell atIndex:index];
+            self.invoke([NSString stringWithFormat:@"move/%@/%lu",cell.key,(unsigned long)index]);
+            self.needsLayout=YES;
+            [self layoutSubtreeIfNeeded];
+        }
+        if (doc.subviews.lastObject!=cell) [doc addSubview:cell positioned:NSWindowAbove relativeTo:nil];
+        [cell setFrameOrigin:NSMakePoint(left,0)];
     }
+    cell.alphaValue=1;
+    self.needsLayout=YES;
+    [self layoutSubtreeIfNeeded];
 }
 - (void)alignLights {
     if (!self.window || (self.window.styleMask & NSWindowStyleMaskFullScreen)) return;
@@ -174,6 +236,26 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)add:(NSMenu *)menu text:(NSString *)title command:(NSString *)command {
     NSMenuItem *item=[menu addItemWithTitle:title action:@selector(menuAction:) keyEquivalent:@""];
     item.target=self; item.representedObject=command;
+}
+- (NSMenu *)menuForTab:(FPCell *)tab {
+    NSMenu *menu=[NSMenu new];
+    BOOL pinned=[tab.name hasPrefix:@"★ "];
+    [self add:menu text:pinned ? localized(@"Unpin Tab",@"탭 고정 해제") : localized(@"Pin Tab",@"탭 고정")
+        command:[@"pin/" stringByAppendingString:tab.key]];
+    if (self.cells.count>1)
+        [self add:menu text:localized(@"Move Tab to New Window",@"새 창으로 탭 이동")
+            command:[@"detach/" stringByAppendingString:tab.key]];
+    for (NSWindow *window in NSApp.windows) {
+        FPStrip *other=[self otherStrip:window];
+        if (!other) continue;
+        NSString *title=[NSString stringWithFormat:@"%@  ›  %@",localized(@"Move Tab to Window",@"다음 창으로 탭 이동"),window.title];
+        [self add:menu text:title command:[NSString stringWithFormat:@"join/%@/%@",tab.key,other.active]];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu text:localized(@"Sleep or Wake…",@"절전 또는 깨우기…") command:[@"sleep/" stringByAppendingString:tab.key]];
+    [self add:menu text:localized(@"Reopen Closed Tab",@"닫은 탭 다시 열기") command:@"reopen"];
+    [self add:menu text:localized(@"Close Tab",@"탭 닫기") command:tab.closeButton.identifier];
+    return menu;
 }
 - (void)optionsMenu:(NSButton *)button {
     NSMenu *menu=[NSMenu new];
@@ -205,11 +287,6 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         c.closeButton.identifier=[@"close/" stringByAppendingString:key];
         c.closeButton.controlSize=NSControlSizeSmall;
         [c addSubview:c.closeButton];
-        NSMenu *menu=[NSMenu new];
-        [self add:menu text:@"Pin or Unpin" command:[@"pin/" stringByAppendingString:key]];
-        [self add:menu text:@"Sleep or Wake…" command:[@"sleep/" stringByAppendingString:key]];
-        [self add:menu text:@"Close Tab" command:c.closeButton.identifier];
-        c.menu=menu;
         [self.cells addObject:c];
         [self.scroll.documentView addSubview:c];
         self.needsLayout=YES;
@@ -235,6 +312,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)remove:(NSString *)key {
     FPCell *c=[self lookup:key];
     if (!c) return;
+    if ([self.active isEqual:key]) self.active=nil;
     [c removeFromSuperview]; [self.cells removeObject:c];
     self.needsLayout=YES; self.reveal=YES;
 }
@@ -256,7 +334,11 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         c.closeButton.frame=NSMakeRect(tabWidth-24,9,20,20);
         x+=tabWidth;
     }
-    if (self.reveal) {[[self lookup:self.active] scrollRectToVisible:[self lookup:self.active].bounds];self.reveal=NO;}
+    if (self.reveal) {
+        FPCell *current=[self lookup:self.active];
+        if (current) [current scrollRectToVisible:current.bounds];
+        self.reveal=NO;
+    }
 }
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured {
     [self layoutSubtreeIfNeeded];
@@ -274,6 +356,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     NSLog(@"Strip count=%lu RAM=%lu frame=%@ tab=%@ plus=%@",(unsigned long)self.cells.count,
           (unsigned long)readings,NSStringFromRect(self.frame),hit.class,plus.class);
     FPCell *current=[self lookup:self.active];
+    if ([self menuForTab:current].numberOfItems<5) return NO;
     NSButton *close=current.closeButton;
     NSView *closeHit=[root hitTest:[close convertPoint:NSMakePoint(10,10) toView:root]];
     NSLog(@"Traffic %@, close=%@, document=%@, first=%@",NSStringFromRect(light),closeHit.class,NSStringFromRect([self.scroll.documentView frame]),NSStringFromRect(self.cells.firstObject.frame));

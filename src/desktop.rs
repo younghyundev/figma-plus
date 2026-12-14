@@ -61,10 +61,15 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let app = w.app_handle();
     if let Some((id, pos)) = cmd.strip_prefix("move/").and_then(|s| s.split_once('/')) {
         if let Ok(index) = pos.parse::<usize>() {
-            app.state::<strip::State>()
-                .lock()
-                .unwrap()
-                .reorder(id, index);
+            strip::reorder(w, id, index);
+        }
+    } else if let Some(label) = cmd.strip_prefix("detach/") {
+        if let Some(target) = app.get_webview(label) {
+            strip::transfer(&target, None)?;
+        }
+    } else if let Some((label, dest)) = cmd.strip_prefix("join/").and_then(|s| s.split_once('/')) {
+        if let Some(target) = app.get_webview(label) {
+            strip::transfer(&target, Some(dest))?;
         }
     } else if let Some(label) = cmd.strip_prefix("close/") {
         if let Some(target) = app.get_webview(label) {
@@ -190,10 +195,10 @@ pub fn update(w: &Tab, ram: Option<&str>) {
         )
     }
 }
-pub fn remove(app: &AppHandle, label: &str) {
+pub fn remove(window: &tauri::Window, label: &str) {
     let id = CString::new(label).unwrap();
-    if let Some(window) = app.get_window("workspace") {
-        unsafe { fp_remove(window.ns_window().unwrap(), id.as_ptr()) }
+    if let Ok(raw) = window.ns_window() {
+        unsafe { fp_remove(raw, id.as_ptr()) }
     }
 }
 pub fn check_strip(app: &AppHandle, measured: usize) {

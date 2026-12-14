@@ -100,13 +100,7 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
                     .and_then(|s| s.parse::<usize>().ok())
                     .and_then(|n| n.checked_sub(1))
                 {
-                    let label = app
-                        .state::<strip::State>()
-                        .lock()
-                        .unwrap()
-                        .order
-                        .get(i)
-                        .cloned();
+                    let label = strip::order(app).get(i).cloned();
                     if let Some(t) = label.and_then(|id| app.get_webview(&id)) {
                         strip::select(&t)?
                     }
@@ -149,7 +143,7 @@ pub fn snapshot(app: &AppHandle) {
     if windows.is_empty() {
         return;
     }
-    let order = app.state::<strip::State>().lock().unwrap().order.clone();
+    let order = strip::all_tabs(app);
     windows.sort_by_key(|w| {
         (
             !w.selected(),
@@ -197,6 +191,19 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     let a = open(app, Url::parse(HOME).unwrap(), false, true)?;
     let b = open(app, Url::parse(HOME).unwrap(), false, true)?;
     assert_eq!(app.webviews().len(), 2);
+    strip::transfer(&b, None)?;
+    assert_ne!(a.window().label(), b.window().label());
+    assert!(a.selected() && b.selected());
+    assert_eq!(strip::order(app), [b.label()]);
+    assert_eq!(
+        app.get_webview(b.label()).unwrap().window().label(),
+        b.window().label()
+    );
+    strip::transfer(&b, Some(a.label()))?;
+    assert_eq!(a.window().label(), b.window().label());
+    assert_eq!(strip::order(app), [a.label(), b.label()]);
+    assert!(!a.selected() && b.selected());
+    eprintln!("Live tab detach and rejoin OK");
     strip::select(&a)?;
     assert!(crate::picker::background(&a, true));
     assert!(!crate::picker::background(&b, false));

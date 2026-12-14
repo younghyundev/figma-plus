@@ -5,10 +5,15 @@ use tauri::{window::WindowBuilder, LogicalPosition, LogicalSize, WindowEvent};
 pub const HEIGHT: f64 = 38.;
 #[derive(Default)]
 pub struct Model {
-    pub active: String,
     pub persist: bool,
+    focused: String,
+    groups: std::collections::BTreeMap<String, Group>,
+    titles: HashMap<String, String>,
+}
+#[derive(Default, Clone)]
+struct Group {
+    pub active: String,
     pub order: Vec<String>,
-    pub titles: HashMap<String, String>,
 }
 pub type State = Mutex<Model>;
 
@@ -43,12 +48,56 @@ impl Caption for Tab {
         Ok(())
     }
     fn selected(&self) -> bool {
-        self.app_handle().state::<State>().lock().unwrap().active == self.label()
+        group(self.app_handle(), self.window().label()).active == self.label()
     }
 }
 
+fn group(app: &AppHandle, host: &str) -> Group {
+    app.state::<State>()
+        .lock()
+        .unwrap()
+        .groups
+        .get(host)
+        .cloned()
+        .unwrap_or_default()
+}
+pub fn focused(app: &AppHandle) -> String {
+    app.state::<State>().lock().unwrap().focused.clone()
+}
+pub fn order(app: &AppHandle) -> Vec<String> {
+    group(app, &focused(app)).order
+}
+pub fn all_tabs(app: &AppHandle) -> Vec<String> {
+    let state = app.state::<State>();
+    let model = state.lock().unwrap();
+    let mut groups: Vec<_> = model.groups.iter().collect();
+    groups.sort_by_key(|(id, _)| **id != model.focused);
+    groups
+        .into_iter()
+        .flat_map(|(_, g)| g.order.clone())
+        .collect()
+}
+pub fn reorder(w: &Tab, id: &str, index: usize) {
+    let host = w.window();
+    if let Some(g) = w
+        .app_handle()
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .groups
+        .get_mut(host.label())
+    {
+        g.reorder(id, index)
+    }
+}
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let host = WindowBuilder::new(app, "workspace")
+    create_host(app, "workspace")?;
+    app.state::<State>().lock().unwrap().focused = "workspace".into();
+    Ok(())
+}
+fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
+    let host = WindowBuilder::new(app, id)
+        .visible(id == "workspace")
         .title("figma-plus")
         .inner_size(1280., 840.)
         .min_inner_size(720., 480.)
@@ -56,20 +105,48 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .hidden_title(true)
         .build()?;
     desktop::install(&host)?;
+    let id = id.to_owned();
+    app.state::<State>()
+        .lock()
+        .unwrap()
+        .groups
+        .insert(id.clone(), Group::default());
     let app = app.clone();
     host.on_window_event(move |event| match event {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            if let Some(w) = active(&app) {
+            if let Some(w) = app.get_webview(&group(&app, &id).active) {
                 let _ = fit(&w);
             }
         }
-        WindowEvent::CloseRequested { .. } => tabs::snapshot(&app),
+        WindowEvent::Focused(true) => app.state::<State>().lock().unwrap().focused = id.clone(),
+        WindowEvent::CloseRequested { .. } => {
+            tabs::snapshot(&app);
+            if app.windows().len() > 1 {
+                for key in group(&app, &id).order {
+                    if let Some(w) = app.get_webview(&key) {
+                        policy::forget(&app, &key, policy::closed_item(&w));
+                    }
+                }
+            }
+        }
+        WindowEvent::Destroyed => {
+            let state = app.state::<State>();
+            let mut model = state.lock().unwrap();
+            if let Some(g) = model.groups.remove(&id) {
+                for key in g.order {
+                    model.titles.remove(&key);
+                }
+            }
+            if model.focused == id {
+                model.focused = model.groups.keys().next().cloned().unwrap_or_default();
+            }
+        }
         _ => (),
     });
-    Ok(())
+    Ok(host)
 }
 pub fn active(app: &AppHandle) -> Option<Tab> {
-    let label = app.state::<State>().lock().unwrap().active.clone();
+    let label = group(app, &focused(app)).active;
     app.get_webview(&label)
 }
 pub fn size(host: &tauri::Window) -> tauri::Result<LogicalSize<f64>> {
@@ -86,6 +163,9 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
     app.state::<State>()
         .lock()
         .unwrap()
+        .groups
+        .entry(w.window().label().into())
+        .or_default()
         .order
         .push(w.label().into());
     desktop::update(w, None);
@@ -97,13 +177,25 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
 }
 pub fn select(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
-    let previous = active(app);
+    let host = w.window();
+    let previous = app.get_webview(&group(app, host.label()).active);
     fit(w)?;
     w.show()?;
     if let Some(old) = previous.filter(|t| t.label() != w.label()) {
         old.hide()?;
     }
-    app.state::<State>().lock().unwrap().active = w.label().to_owned();
+    {
+        let state = app.state::<State>();
+        let mut model = state.lock().unwrap();
+        model.focused = host.label().into();
+        model.groups.entry(host.label().into()).or_default().active = w.label().into();
+    }
+    if host.is_minimized()? {
+        host.unminimize()?;
+    }
+    if !host.is_focused()? {
+        host.set_focus()?;
+    }
     policy::activate(w);
     w.window().set_title(&w.title()?)?;
     desktop::update(w, None);
@@ -111,7 +203,11 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
 }
 pub fn cycle(app: &AppHandle, by: isize) -> tauri::Result<()> {
     let Some(w) = active(app) else { return Ok(()) };
-    let list = app.state::<State>().lock().unwrap().order.clone();
+    cycle_from(&w, by)
+}
+pub fn cycle_from(w: &Tab, by: isize) -> tauri::Result<()> {
+    let app = w.app_handle();
+    let list = group(app, w.window().label()).order;
     if let Some(i) = list.iter().position(|s| s == w.label()) {
         let next = (i as isize + by).rem_euclid(list.len() as isize) as usize;
         if let Some(target) = app.get_webview(&list[next]) {
@@ -123,26 +219,100 @@ pub fn cycle(app: &AppHandle, by: isize) -> tauri::Result<()> {
 pub fn close(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let state = app.state::<State>();
-    let order = state.lock().unwrap().order.clone();
+    let host = w.window();
+    let order = group(app, host.label()).order;
     if order.len() == 1 {
         return w.window().close();
     }
     if w.selected() {
-        cycle(app, 1)?
+        cycle_from(w, 1)?
     }
     let closed = policy::closed_item(w);
     w.close()?;
     policy::forget(app, w.label(), closed);
     let mut model = state.lock().unwrap();
-    model.order.retain(|id| id != w.label());
+    model
+        .groups
+        .get_mut(host.label())
+        .unwrap()
+        .order
+        .retain(|id| id != w.label());
     model.titles.remove(w.label());
     drop(model);
-    desktop::remove(app, w.label());
+    desktop::remove(&host, w.label());
     tabs::snapshot(app);
     Ok(())
 }
 
-impl Model {
+pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let app = w.app_handle();
+    let source = w.window();
+    let old = group(app, source.label());
+    if !old.order.iter().any(|id| id == w.label()) || (destination.is_none() && old.order.len() < 2)
+    {
+        return Ok(());
+    }
+    let dest = if let Some(label) = destination {
+        let Some(host) = app.get_webview(label).map(|tab| tab.window()) else {
+            return Ok(());
+        };
+        if host.label() == source.label() {
+            return Ok(());
+        }
+        host
+    } else {
+        let id = format!(
+            "window-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let host = create_host(app, &id)?;
+        if let Ok(mut pos) = source.outer_position() {
+            pos.x += 48;
+            pos.y += 48;
+            let _ = host.set_position(pos);
+        }
+        host
+    };
+    // Move the live WKWebView, retaining its JS heap, history and document state.
+    if let Err(err) = w.reparent(&dest) {
+        let _ = w.reparent(&source);
+        if destination.is_none() {
+            let _ = dest.destroy();
+        }
+        return Err(err);
+    }
+    {
+        let state = app.state::<State>();
+        let mut model = state.lock().unwrap();
+        let previous = model.groups.get_mut(source.label()).unwrap();
+        previous.order.retain(|id| id != w.label());
+        if previous.active == w.label() {
+            previous.active.clear();
+        }
+        model
+            .groups
+            .get_mut(dest.label())
+            .unwrap()
+            .order
+            .push(w.label().into());
+    }
+    desktop::remove(&source, w.label());
+    if old.active == w.label() && old.order.len() > 1 {
+        let i = old.order.iter().position(|id| id == w.label()).unwrap();
+        if let Some(next) = app.get_webview(&old.order[(i + 1) % old.order.len()]) {
+            select(&next)?;
+        }
+    }
+    dest.show()?;
+    select(w)?;
+    if old.order.len() == 1 {
+        source.destroy()?;
+    }
+    tabs::snapshot(app);
+    Ok(())
+}
+impl Group {
     pub fn reorder(&mut self, label: &str, index: usize) {
         if index >= self.order.len() {
             return;
@@ -159,10 +329,9 @@ mod tests {
     use super::*;
     #[test]
     fn moving_a_tab_keeps_its_identity() {
-        let mut m = Model {
+        let mut m = Group {
             order: vec!["a".into(), "b".into(), "c".into()],
             active: "b".into(),
-            ..Default::default()
         };
         m.reorder("b", 0);
         assert_eq!(m.order, ["b", "a", "c"]);

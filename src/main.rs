@@ -31,7 +31,9 @@ fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<
     let handle = app.clone();
     let source = label.clone();
     let deferred = url.as_str() == "about:blank";
-    let host = app.get_window("workspace").expect("workspace");
+    let host = app
+        .get_window(&strip::focused(app))
+        .ok_or(tauri::Error::WindowNotFound)?;
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .incognito(private)
         .focused(!deferred)
@@ -141,12 +143,11 @@ fn main() {
                         let visible = home_window.clone();
                         handle
                             .run_on_main_thread(move || {
-                                if step < 2 {
-                                    if step == 0 {
-                                        desktop::home(&visible).unwrap()
-                                    } else {
-                                        desktop::smoke(&visible).unwrap()
-                                    }
+                                // Check in the same event turn, before an outside click
+                                // or Escape can legitimately dismiss the popover.
+                                if step == 0 {
+                                    desktop::home(&visible).unwrap();
+                                    desktop::smoke(&visible).unwrap();
                                 }
                                 if step == 1 {
                                     let waiting = app
