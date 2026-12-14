@@ -11,6 +11,7 @@ fn allowed(url: &Url) -> bool {
 }
 
 mod desktop;
+mod links;
 mod memory;
 mod picker;
 mod policy;
@@ -152,6 +153,9 @@ fn main() {
             },
         }
     }
+    // Launch Services can deliver URLs before Tauri creates the first window.
+    let mut incoming = Vec::new();
+    let mut ready = false;
     tauri::Builder::default()
         .manage(strip::State::default())
         .manage(tabs::Pending::default())
@@ -313,8 +317,24 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start figma-plus")
         .run(move |app, event| {
-            if !probe && !smoke && matches!(event, tauri::RunEvent::ExitRequested { .. }) {
-                tabs::snapshot(app)
+            if probe || smoke {
+                return;
+            }
+            match event {
+                tauri::RunEvent::Ready => {
+                    ready = true;
+                    desktop::install_service();
+                }
+                tauri::RunEvent::Opened { urls } => incoming.extend(urls),
+                tauri::RunEvent::ExitRequested { .. } => tabs::snapshot(app),
+                _ => return,
+            }
+            if ready {
+                for url in incoming.drain(..) {
+                    if !links::receive(app, url.as_str()) {
+                        objc2_app_kit::NSBeep();
+                    }
+                }
             }
         });
 }

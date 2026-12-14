@@ -23,6 +23,19 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.6.0</string>
 <key>CFBundleVersion</key><string>6</string>
+<key>CFBundleURLTypes</key>
+<array><dict>
+<key>CFBundleURLName</key><string>dev.younghyun.canvaspreview.link</string>
+<key>CFBundleURLSchemes</key><array><string>figma-plus</string></array>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+</dict></array>
+<key>NSServices</key>
+<array><dict>
+<key>NSMenuItem</key><dict><key>default</key><string>Open in figma-plus</string><key>ko</key><string>figma-plus에서 열기</string></dict>
+<key>NSMessage</key><string>openFigmaLink</string>
+<key>NSPortName</key><string>figma-plus</string>
+<key>NSSendTypes</key><array><string>public.url</string><string>public.utf8-plain-text</string><string>NSStringPboardType</string></array>
+</dict></array>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 PLIST

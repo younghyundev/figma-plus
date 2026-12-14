@@ -211,3 +211,22 @@ void fp_history(void *raw, int forward) {
         return;
     }
 }
+
+// Only read the pasteboard supplied for an explicit macOS Services action.
+@interface FPLinkService : NSObject
+@property(assign) int (*openLink)(const char *);
+@end
+@implementation FPLinkService
+- (void)openFigmaLink:(NSPasteboard *)board userData:(NSString *)data error:(NSString **)error {
+    NSString *text=[board stringForType:NSPasteboardTypeURL] ?: [board stringForType:NSPasteboardTypeString];
+    if (!self.openLink(text.UTF8String) && error)
+        *error=local(@"Select a Figma document or Files link.",@"Figma 문서 또는 파일 탐색 링크를 선택하세요.");
+}
+@end
+
+void fp_install_service(int (*openLink)(const char *)) {
+    static FPLinkService *provider;
+    provider=[FPLinkService new];
+    provider.openLink=openLink;
+    NSApp.servicesProvider=provider;
+}

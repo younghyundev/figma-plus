@@ -7,6 +7,7 @@ use std::{
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 extern "C" {
+    fn fp_install_service(open: extern "C" fn(*const c_char) -> i32);
     fn fp_install(
         window: *mut c_void,
         source: *const c_char,
@@ -206,4 +207,19 @@ pub fn check_strip(app: &AppHandle, measured: usize) {
         unsafe { fp_check_strip(raw, app.webviews().len(), measured) },
         0
     );
+}
+
+pub fn install_service() {
+    extern "C" fn receive(text: *const c_char) -> i32 {
+        let Some(app) = APP.get() else { return 0 };
+        if text.is_null() {
+            return 0;
+        }
+        // The Services provider lends the string for this synchronous call only.
+        let Ok(input) = (unsafe { CStr::from_ptr(text) }).to_str() else {
+            return 0;
+        };
+        crate::links::receive(app, input).into()
+    }
+    unsafe { fp_install_service(receive) }
 }

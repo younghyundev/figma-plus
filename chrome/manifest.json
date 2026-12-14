@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Open in figma-plus",
+  "version": "1.0.0",
+  "description": "Open Figma document links in the local figma-plus app. Click the extension icon to try again.",
+  "action": {
+    "default_title": "Open in figma-plus"
+  },
+  "background": {
+    "service_worker": "action.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.figma.com/design/*",
+        "https://www.figma.com/file/*",
+        "https://www.figma.com/board/*",
+        "https://www.figma.com/slides/*",
+        "https://www.figma.com/proto/*",
+        "https://figma.com/design/*",
+        "https://figma.com/file/*",
+        "https://figma.com/board/*",
+        "https://figma.com/slides/*",
+        "https://figma.com/proto/*"
+      ],
+      "js": [
+        "open.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}
