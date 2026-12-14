@@ -75,6 +75,13 @@ fn build_tab(
     };
     let navigate = open_document.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
+        // Set Figma's per-tab opt-out before its desktop handoff check, including
+        // after restoring a sleeping WebView. Leave account preferences untouched.
+        .initialization_script(r#"
+            if (location.origin === "https://www.figma.com" || location.origin === "https://figma.com") {
+                try { sessionStorage.setItem("skipDesktopRedirect", "1"); } catch {}
+            }
+        "#)
         .incognito(private)
         .focused(!deferred)
         .on_navigation(move |url| {
@@ -179,7 +186,9 @@ fn main() {
                     .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
                     .unwrap();
                 std::thread::spawn(move || {
+                    let (check, result) = std::sync::mpsc::channel();
                     for step in 0..5 {
+                        let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
                         let visible = home_window.clone();
@@ -237,6 +246,14 @@ fn main() {
                                     let current = strip::active(&app).unwrap();
                                     assert!(!strip::is_home(current.label()));
                                     assert_ne!(current.label(), visible.label());
+                                    current
+                                        .eval_with_callback(
+                                            "sessionStorage.getItem('skipDesktopRedirect') === '1'",
+                                            move |value| {
+                                                let _ = check.send(value);
+                                            },
+                                        )
+                                        .unwrap();
                                     let home = show_home(&visible.window(), true).unwrap();
                                     assert!(session::document(&home.url().unwrap()).is_none());
                                     strip::select(&visible).unwrap();
@@ -253,7 +270,12 @@ fn main() {
                             })
                             .unwrap();
                     }
-                    handle.exit(0);
+                    let ok = result
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .as_deref()
+                        == Ok("true");
+                    eprintln!("Document tab skips desktop redirect: {ok}");
+                    handle.exit(if ok { 0 } else { 1 });
                 });
                 return Ok(());
             }
