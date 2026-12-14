@@ -136,6 +136,14 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 @end
 
+// Raise the dragged view without detaching it from the scroll view.
+static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
+    NSView *dragged=(__bridge NSView *)context;
+    if (a==dragged) return NSOrderedDescending;
+    if (b==dragged) return NSOrderedAscending;
+    return NSOrderedSame;
+}
+
 @interface FPStrip ()
 @property(strong) NSButton *home,*plus,*options;
 @property(strong) NSScrollView *scroll;
@@ -180,7 +188,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)down {
     self.invoke(cell.identifier);
     NSPoint start=down.locationInWindow;
-    BOOL outside=NO;
+    BOOL outside=NO, dragging=NO;
     CGFloat grab=[cell convertPoint:start fromView:nil].x;
     while (self.window) {
         NSEvent *e=[self.window nextEventMatchingMask:NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp];
@@ -199,6 +207,11 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         }
         if (outside || fabs(e.locationInWindow.x-start.x)<4) continue;
         NSView *doc=self.scroll.documentView;
+        if (!dragging) {
+            dragging=YES;
+            if (doc.subviews.lastObject!=cell)
+                [doc sortSubviewsUsingFunction:dragOrder context:(__bridge void *)cell];
+        }
         [doc autoscroll:e];
         CGFloat width=MAX(1,NSWidth(cell.frame));
         CGFloat left=MIN(NSWidth(doc.bounds)-width,MAX(0,[doc convertPoint:e.locationInWindow fromView:nil].x-grab));
@@ -211,10 +224,15 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
             self.needsLayout=YES;
             [self layoutSubtreeIfNeeded];
         }
-        if (doc.subviews.lastObject!=cell) [doc addSubview:cell positioned:NSWindowAbove relativeTo:nil];
         [cell setFrameOrigin:NSMakePoint(left,0)];
     }
     cell.alphaValue=1;
+    if (dragging) {
+        // Frame moves can leave cached pixels under overlapping tabs. RAM
+        // refreshes skip unchanged cells, so explicitly repaint on drop.
+        self.scroll.documentView.needsDisplay=YES;
+        for (FPCell *tab in self.cells) tab.needsDisplay=YES;
+    }
     self.needsLayout=YES;
     [self layoutSubtreeIfNeeded];
 }
@@ -346,7 +364,11 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     self.options.frame=NSMakeRect(width-40,0,40,38);
     CGFloat x=0;
     for (FPCell *c in self.cells) {
-        c.frame=NSMakeRect(x,0,tabWidth,38);
+        NSRect frame=NSMakeRect(x,0,tabWidth,38);
+        if (!NSEqualRects(c.frame,frame)) {
+            c.frame=frame;
+            c.needsDisplay=YES;
+        }
         c.closeButton.frame=NSMakeRect(tabWidth-24,9,20,20);
         x+=tabWidth;
     }

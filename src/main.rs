@@ -131,14 +131,10 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             }
             if !title.starts_with("canvas-probe-") {
                 let name: String = title.chars().filter(|c| !c.is_control()).take(90).collect();
-                policy::title(
-                    &tab,
-                    if name.trim().is_empty() {
-                        "figma-plus"
-                    } else {
-                        &name
-                    },
-                );
+                // A transient empty WebKit title must not replace a known tab name.
+                if !name.trim().is_empty() {
+                    policy::title(&tab, &name);
+                }
             }
             if probe {
                 if let Some(bits) = title.strip_prefix("canvas-probe-") {
