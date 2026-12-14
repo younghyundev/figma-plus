@@ -162,6 +162,11 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     _plus.identifier=@"new-tab";
     _options=control(@"chevron.down",@"Tab options",self,@selector(optionsMenu:));
     _scroll=[FPTabScroller new];
+    // The strip occupies the title bar itself. AppKit's automatic top inset
+    // otherwise gives drag autoscroll room to push the tabs out of view.
+    _scroll.automaticallyAdjustsContentInsets=NO;
+    _scroll.contentInsets=NSEdgeInsetsZero;
+    _scroll.verticalScrollElasticity=NSScrollElasticityNone;
     _scroll.drawsBackground=NO;
     _scroll.documentView=[NSView new];
     _scroll.horizontalScrollElasticity=NSScrollElasticityNone;

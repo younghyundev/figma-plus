@@ -4,6 +4,7 @@
 // Inspect the title region only, excluding icon, separator and RAM.
 static void checkTitles(FPStrip *strip, NSArray<NSString *> *names) {
     [strip layoutSubtreeIfNeeded];
+    NSCAssert(NSMinY(strip.scroll.contentView.bounds)==0, @"Tab strip scrolled vertically");
     NSBitmapImageRep *image=[strip bitmapImageRepForCachingDisplayInRect:strip.bounds];
     [strip cacheDisplayInRect:strip.bounds toBitmapImageRep:image];
     CGFloat scale=image.pixelsWide/NSWidth(strip.bounds);
@@ -31,10 +32,14 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,960,120)
-            styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
-        FPStrip *strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,0,960,38)];
+            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
+        window.titlebarAppearsTransparent=YES;
+        window.titleVisibility=NSWindowTitleHidden;
+        FPStrip *strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,82,960,38)];
         window.contentView.wantsLayer=YES;
         [window.contentView addSubview:strip];
+        [window orderBack:nil];
+        [window.contentView layoutSubtreeIfNeeded];
         NSArray *names=@[@"한국어 제목 – Figma",@"Design System – Figma",@"📱 모바일 디자인",
                          @"★ 프로젝트 작업중",@"탭 테스트",@"Document",@"Slides"];
         strip.invoke=^(NSString *command){ (void)command; };
@@ -42,7 +47,7 @@ int main(void) {
             [strip update:@(i).stringValue title:names[i] icon:@"◆" ram:@"334 MiB" active:i==0];
         checkTitles(strip,names);
         NSEvent *(^mouse)(NSEventType,CGFloat)=^NSEvent *(NSEventType type,CGFloat x){
-            return [NSEvent mouseEventWithType:type location:NSMakePoint(x,19) modifierFlags:0
+            return [NSEvent mouseEventWithType:type location:[strip convertPoint:NSMakePoint(x,19) toView:nil] modifierFlags:0
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil eventNumber:1 clickCount:1 pressure:1];
         };
@@ -50,7 +55,9 @@ int main(void) {
         for (int pass=0;pass<2;pass++) {
             CGFloat start=pass ? 640 : 161, end=pass ? 161 : 640;
             [NSApp postEvent:mouse(NSEventTypeLeftMouseUp,end) atStart:YES];
-            [NSApp postEvent:mouse(NSEventTypeLeftMouseDragged,end) atStart:YES];
+            // Repeated drag events used to scroll the strip by the full title bar inset.
+            for (int i=0;i<8;i++)
+                [NSApp postEvent:mouse(NSEventTypeLeftMouseDragged,end) atStart:YES];
             [strip dragCell:tab event:mouse(NSEventTypeLeftMouseDown,start)];
             NSCAssert(strip.cells[pass ? 0 : 3]==tab, @"Unexpected tab order");
             checkTitles(strip,names);
