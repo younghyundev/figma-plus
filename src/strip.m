@@ -141,13 +141,14 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(strong) NSScrollView *scroll;
 @property(strong) NSMutableArray<FPCell *> *cells;
 @property(copy) NSString *active;
+@property(copy) NSString *homeRAM;
 @property BOOL reveal;
 @end
 @implementation FPStrip
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _cells=[NSMutableArray new];
-    _home=control(@"house",@"Home   ⌘⇧H",self,@selector(run:));
+    _home=control(@"house",localized(@"Home   ⌘⇧H",@"홈   ⌘⇧H"),self,@selector(run:));
     _home.identifier=@"home";
     _plus=control(@"plus",@"New tab   ⌘T",self,@selector(run:));
     _plus.identifier=@"new-tab";
@@ -162,6 +163,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)drawRect:(NSRect)dirty {
     fill(self.bounds,gray(240,30));
     fill(NSMakeRect(0,0,NSWidth(self.bounds),1),gray(219,64));
+    if ([self.active hasPrefix:@"home-"]) fill(self.home.frame,gray(255,44));
     separator(79); separator(119); separator(NSWidth(self.bounds)-40);
 }
 - (void)mouseDown:(NSEvent *)event {
@@ -259,6 +261,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 - (void)optionsMenu:(NSButton *)button {
     NSMenu *menu=[NSMenu new];
+    [self add:menu text:localized(@"Tab Overview…",@"탭 한눈에 보기…") command:@"overview"];
     [self add:menu text:@"Find Tab…    ⌘⇧A" command:@"find"];
     for (FPCell *cell in self.cells) {
         [self add:menu text:cell.name command:cell.identifier];
@@ -278,8 +281,12 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 - (void)update:(NSString *)key title:(NSString *)title icon:(NSString *)symbol
            ram:(NSString *)ram active:(BOOL)active {
+    BOOL home=[key hasPrefix:@"home-"];
     FPCell *c=[self lookup:key];
-    if (!c) {
+    if (home) {
+        if (ram) self.homeRAM=ram;
+        self.home.toolTip=[NSString stringWithFormat:@"%@   ⌘⇧H  ·  %@",localized(@"Home",@"홈"),self.homeRAM ?: @"—"];
+    } else if (!c) {
         c=[FPCell new]; c.key=key; c.ram=@"—"; c.bordered=NO;
         c.target=self; c.action=@selector(run:);
         c.identifier=[@"switch/" stringByAppendingString:key];
@@ -294,6 +301,9 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     [self alignLights];
     if (active && ![key isEqual:self.active]) {
         self.active=key;
+        self.needsDisplay=YES;
+        self.home.contentTintColor=home ? NSColor.labelColor : NSColor.secondaryLabelColor;
+        self.home.accessibilityValue=home ? @YES : @NO;
         for (FPCell *cell in self.cells) {
             cell.selectedTab=cell==c;
             cell.closeButton.hidden=!(cell.selectedTab || cell.hovering);
@@ -301,6 +311,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         }
         self.reveal=YES; self.needsLayout=YES;
     }
+    if (home) return;
     c.closeButton.hidden=!(c.selectedTab || c.hovering);
     if ([title isEqual:c.name] && [symbol isEqual:c.symbol] && (!ram || [ram isEqual:c.ram])) return;
     c.name=title; c.symbol=symbol;
@@ -342,7 +353,9 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured {
     [self layoutSubtreeIfNeeded];
-    NSUInteger readings=0;
+    NSUInteger readings=[self.homeRAM hasSuffix:@" MiB"] ? 1 : 0;
+    NSView *homeHit=[self hitTest:[self convertPoint:NSMakePoint(100,19) toView:self.superview]];
+    if (homeHit!=self.home) return NO;
     for (FPCell *c in self.cells) if ([c.ram hasSuffix:@" MiB"]) readings++;
     NSView *root=self.window.contentView;
     while (root.superview) root=root.superview;
@@ -355,11 +368,16 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     NSLog(@"Content hit below strip=%@",editor.class);
     NSLog(@"Strip count=%lu RAM=%lu frame=%@ tab=%@ plus=%@",(unsigned long)self.cells.count,
           (unsigned long)readings,NSStringFromRect(self.frame),hit.class,plus.class);
+    if ([self.active hasPrefix:@"home-"]) {
+        return self.cells.count+1==count && readings>=measured && plus==self.plus &&
+               [self.home.accessibilityValue boolValue] && ![self.cells filteredArrayUsingPredicate:
+                  [NSPredicate predicateWithFormat:@"selectedTab == YES"]].count;
+    }
     FPCell *current=[self lookup:self.active];
     if ([self menuForTab:current].numberOfItems<5) return NO;
     NSButton *close=current.closeButton;
     NSView *closeHit=[root hitTest:[close convertPoint:NSMakePoint(10,10) toView:root]];
     NSLog(@"Traffic %@, close=%@, document=%@, first=%@",NSStringFromRect(light),closeHit.class,NSStringFromRect([self.scroll.documentView frame]),NSStringFromRect(self.cells.firstObject.frame));
-    return fabs(NSMidY(light)-19)<=1 && trafficHit==traffic && closeHit==close && self.cells.count==count && readings>=measured && [hit isKindOfClass:FPCell.class] && plus==self.plus;
+    return fabs(NSMidY(light)-19)<=1 && trafficHit==traffic && closeHit==close && self.cells.count+(self.homeRAM!=nil)==count && readings>=measured && [hit isKindOfClass:FPCell.class] && plus==self.plus;
 }
 @end

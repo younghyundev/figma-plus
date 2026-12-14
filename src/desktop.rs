@@ -1,5 +1,5 @@
 use crate::strip::{self, Caption};
-use crate::{open, picker, policy, tabs, AppHandle, Manager, Tab, Url, HOME};
+use crate::{open, picker, policy, tabs, AppHandle, Manager, Tab, HOME};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     sync::OnceLock,
@@ -100,18 +100,10 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             open(app, item.url, false, false)?;
             state.lock().unwrap().closed.retain(|item| item.id != label);
         }
-    } else if cmd == "files" {
-        if let Some(files) = app
-            .webviews()
-            .into_values()
-            .find(|tab| picker::address(tab).is_some_and(|u| policy::files(&u)))
-        {
-            strip::select(&files)?;
-        } else {
-            open(app, Url::parse(HOME).unwrap(), false, false)?;
-        }
-    } else if cmd == "home" {
+    } else if matches!(cmd, "files" | "home") {
         home(w)?;
+    } else if cmd == "overview" {
+        overview(w)?;
     } else if matches!(
         cmd,
         "memory" | "reopen" | "close-tab" | "back" | "forward" | "find" | "new-tab" | "paste-link"
@@ -135,6 +127,10 @@ fn group(raw: *mut c_void, kind: i32, rows: Vec<(String, String)>) {
 }
 
 pub fn home(w: &Tab) -> tauri::Result<()> {
+    crate::show_home(&w.window(), false).map(|_| ())
+}
+
+pub fn overview(w: &Tab) -> tauri::Result<()> {
     let raw = w.window().ns_window()?;
     if unsafe { fp_begin_home(raw) } == 0 {
         return Ok(());
@@ -144,7 +140,10 @@ pub fn home(w: &Tab) -> tauri::Result<()> {
     windows.sort_by_key(|t| t.label().to_owned());
     let mut pins = Vec::new();
     let mut others = Vec::new();
-    for tab in windows {
+    for tab in windows
+        .into_iter()
+        .filter(|tab| !strip::is_home(tab.label()))
+    {
         let title = tab.title().unwrap_or_default();
         let rows = if policy::pinned(app, tab.label()) {
             &mut pins
@@ -171,7 +170,7 @@ pub fn home(w: &Tab) -> tauri::Result<()> {
 
 pub fn smoke(w: &Tab) -> tauri::Result<()> {
     assert_ne!(unsafe { fp_check_home(w.window().ns_window()?) }, 0);
-    home(w)?;
+    overview(w)?;
     eprintln!("AppKit toolbar and Home panel OK");
     Ok(())
 }

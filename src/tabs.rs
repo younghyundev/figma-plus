@@ -143,10 +143,21 @@ pub fn snapshot(app: &AppHandle) {
     if windows.is_empty() {
         return;
     }
+    // Home is recreated on demand. Keep only the foreground Home on restart.
+    let focused = strip::focused(app);
+    let room_for_home = windows
+        .iter()
+        .filter(|w| !strip::is_home(w.label()))
+        .count()
+        < session::LIMIT;
+    windows.retain(|w| {
+        !strip::is_home(w.label())
+            || (room_for_home && w.selected() && w.window().label() == focused)
+    });
     let order = strip::all_tabs(app);
     windows.sort_by_key(|w| {
         (
-            !w.selected(),
+            !(w.selected() && w.window().label() == focused),
             !policy::pinned(app, w.label()),
             order
                 .iter()

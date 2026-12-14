@@ -39,6 +39,9 @@ pub fn pinned(app: &AppHandle, label: &str) -> bool {
     app.state::<State>().lock().unwrap().pinned.contains(label)
 }
 pub fn pin(w: &Tab, yes: bool) {
+    if strip::is_home(w.label()) {
+        return;
+    }
     let app = w.app_handle();
     let state = app.state::<State>();
     let mut p = state.lock().unwrap();
@@ -348,7 +351,11 @@ pub fn sweep(app: &AppHandle, manual: bool) {
     let mut candidates = vec![];
     for w in app.webviews().into_values() {
         let id = w.label();
-        if pinned(app, id) || w.selected() || !w.url().is_ok_and(|url| files(&url)) {
+        if (!manual && strip::is_home(id))
+            || pinned(app, id)
+            || w.selected()
+            || !w.url().is_ok_and(|url| files(&url))
+        {
             state.lock().unwrap().idle.remove(id);
             continue;
         }

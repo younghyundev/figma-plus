@@ -73,6 +73,9 @@ pub fn existing(app: &AppHandle, url: &Url) -> Option<Tab> {
     let key = session::identity(url)?;
     app.webviews()
         .into_values()
+        // WKWebView can report the provisional destination while Home is
+        // deciding whether to allow a navigation. Home is never an editor.
+        .filter(|w| !strip::is_home(w.label()))
         .find(|w| address(w).and_then(|u| session::identity(&u)).as_ref() == Some(&key))
 }
 

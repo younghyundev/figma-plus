@@ -26,28 +26,66 @@ fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<
         strip::select(&existing)?;
         return Ok(existing);
     }
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let label = format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let handle = app.clone();
-    let source = label.clone();
-    let deferred = url.as_str() == "about:blank";
     let host = app
         .get_window(&strip::focused(app))
         .ok_or(tauri::Error::WindowNotFound)?;
+    build_tab(&host, url, probe, private, false)
+}
+
+fn show_home(host: &tauri::Window, private: bool) -> tauri::Result<Tab> {
+    let label = format!("home-{}", host.label());
+    if let Some(tab) = host.app_handle().get_webview(&label) {
+        strip::select(&tab)?;
+        return Ok(tab);
+    }
+    build_tab(host, Url::parse(HOME).unwrap(), false, private, true)
+}
+
+fn build_tab(
+    host: &tauri::Window,
+    url: Url,
+    probe: bool,
+    private: bool,
+    home: bool,
+) -> tauri::Result<Tab> {
+    let app = host.app_handle();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let label = if home {
+        format!("home-{}", host.label())
+    } else {
+        format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed))
+    };
+    let handle = app.clone();
+    let source = label.clone();
+    let deferred = url.as_str() == "about:blank";
+    let open_document = move |url: Url| {
+        let app = handle.clone();
+        let from = source.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let Some(origin) = app.get_webview(&from) else {
+                return;
+            };
+            if let Some(existing) = picker::existing(&app, &url) {
+                let _ = strip::select(&existing);
+            } else if build_tab(&origin.window(), url, probe, private, false).is_err() {
+                eprintln!("Could not open tab");
+            }
+        });
+    };
+    let navigate = open_document.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .incognito(private)
         .focused(!deferred)
-        .on_navigation(|url| allowed(url) || url.as_str() == "about:blank")
+        .on_navigation(move |url| {
+            if home && session::document(url).is_some() {
+                navigate(url.clone());
+                return false;
+            }
+            allowed(url) || url.as_str() == "about:blank"
+        })
         .on_new_window(move |url, _| {
             if session::document(&url).is_some() {
-                let app = handle.clone();
-                let from = source.clone();
-                let _ = handle.run_on_main_thread(move || {
-                    if app.get_webview(&from).is_some() && open(&app, url, probe, private).is_err()
-                    {
-                        eprintln!("Could not open tab")
-                    }
-                });
+                open_document(url);
             }
             tauri::webview::NewWindowResponse::Deny
         })
@@ -90,7 +128,7 @@ fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<
     let w = host.add_child(
         builder,
         tauri::LogicalPosition::new(0., strip::HEIGHT),
-        strip::size(&host)?,
+        strip::size(host)?,
     )?;
     strip::register(&w, deferred)?;
     Ok(w)
@@ -137,7 +175,7 @@ fn main() {
                     .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
                     .unwrap();
                 std::thread::spawn(move || {
-                    for step in 0..3 {
+                    for step in 0..5 {
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
                         let visible = home_window.clone();
@@ -146,7 +184,7 @@ fn main() {
                                 // Check in the same event turn, before an outside click
                                 // or Escape can legitimately dismiss the popover.
                                 if step == 0 {
-                                    desktop::home(&visible).unwrap();
+                                    desktop::overview(&visible).unwrap();
                                     desktop::smoke(&visible).unwrap();
                                 }
                                 if step == 1 {
@@ -169,6 +207,36 @@ fn main() {
                                         .unwrap()
                                         .has_history());
                                     eprintln!("Closed tab captured");
+                                    let host = visible.window();
+                                    let home = show_home(&host, true).unwrap();
+                                    assert!(strip::is_home(home.label()));
+                                    assert_eq!(strip::order(&app).len(), 2);
+                                    assert!(strip::Caption::selected(&home));
+                                    strip::close(&home).unwrap();
+                                    assert!(strip::Caption::selected(&visible));
+                                    let again = show_home(&host, true).unwrap();
+                                    assert_eq!(again.label(), home.label());
+                                    assert_eq!(app.webviews().len(), 3);
+                                    eprintln!("Fixed Home, document return and Home reuse OK");
+                                } else if step == 3 {
+                                    let again = strip::active(&app).unwrap();
+                                    assert!(strip::is_home(again.label()));
+                                    assert!(again.url().is_ok_and(|url| allowed(&url)));
+                                    again
+                                        .navigate(
+                                            Url::parse("https://www.figma.com/design/TestKey")
+                                                .unwrap(),
+                                        )
+                                        .unwrap();
+                                } else if step == 4 {
+                                    assert_eq!(app.webviews().len(), 4);
+                                    let current = strip::active(&app).unwrap();
+                                    assert!(!strip::is_home(current.label()));
+                                    assert_ne!(current.label(), visible.label());
+                                    let home = show_home(&visible.window(), true).unwrap();
+                                    assert!(session::document(&home.url().unwrap()).is_none());
+                                    strip::select(&visible).unwrap();
+                                    eprintln!("Home document link opened in a separate tab OK");
                                 }
                                 memory::refresh(&app);
                                 let result = memory::sample(&app);
@@ -208,7 +276,11 @@ fn main() {
                 urls.push((Url::parse(HOME)?, false))
             }
             let (url, pinned) = urls.remove(0);
-            let first = open(&handle, url, probe, false)?;
+            let first = if !probe && !pinned && url.as_str() == HOME {
+                show_home(&handle.get_window("workspace").unwrap(), false)?
+            } else {
+                open(&handle, url, probe, false)?
+            };
             if pinned {
                 policy::pin(&first, true)
             }

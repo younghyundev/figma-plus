@@ -13,6 +13,7 @@ pub struct Model {
 #[derive(Default, Clone)]
 struct Group {
     pub active: String,
+    last_document: String,
     pub order: Vec<String>,
 }
 pub type State = Mutex<Model>;
@@ -64,8 +65,15 @@ fn group(app: &AppHandle, host: &str) -> Group {
 pub fn focused(app: &AppHandle) -> String {
     app.state::<State>().lock().unwrap().focused.clone()
 }
+pub fn is_home(id: &str) -> bool {
+    id.starts_with("home-")
+}
 pub fn order(app: &AppHandle) -> Vec<String> {
-    group(app, &focused(app)).order
+    group(app, &focused(app))
+        .order
+        .into_iter()
+        .filter(|id| !is_home(id))
+        .collect()
 }
 pub fn all_tabs(app: &AppHandle) -> Vec<String> {
     let state = app.state::<State>();
@@ -124,7 +132,15 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
             if app.windows().len() > 1 {
                 for key in group(&app, &id).order {
                     if let Some(w) = app.get_webview(&key) {
-                        policy::forget(&app, &key, policy::closed_item(&w));
+                        policy::forget(
+                            &app,
+                            &key,
+                            if is_home(&key) {
+                                None
+                            } else {
+                                policy::closed_item(&w)
+                            },
+                        );
                     }
                 }
             }
@@ -166,8 +182,7 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
         .groups
         .entry(w.window().label().into())
         .or_default()
-        .order
-        .push(w.label().into());
+        .register(w.label());
     desktop::update(w, None);
     if deferred {
         w.hide()
@@ -188,7 +203,11 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
         let state = app.state::<State>();
         let mut model = state.lock().unwrap();
         model.focused = host.label().into();
-        model.groups.entry(host.label().into()).or_default().active = w.label().into();
+        let group = model.groups.entry(host.label().into()).or_default();
+        group.active = w.label().into();
+        if !is_home(w.label()) {
+            group.last_document = group.active.clone();
+        }
     }
     if host.is_minimized()? {
         host.unminimize()?;
@@ -220,8 +239,19 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let state = app.state::<State>();
     let host = w.window();
-    let order = group(app, host.label()).order;
-    if order.len() == 1 {
+    let group = group(app, host.label());
+    if is_home(w.label()) && group.order.len() > 1 {
+        let id = group
+            .order
+            .iter()
+            .find(|id| **id == group.last_document)
+            .unwrap_or(&group.order[1]);
+        if let Some(tab) = app.get_webview(id) {
+            return select(&tab);
+        }
+        return Ok(());
+    }
+    if group.order.len() == 1 {
         return w.window().close();
     }
     if w.selected() {
@@ -249,7 +279,9 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     let app = w.app_handle();
     let source = w.window();
     let old = group(app, source.label());
-    if !old.order.iter().any(|id| id == w.label()) || (destination.is_none() && old.order.len() < 2)
+    if is_home(w.label())
+        || !old.order.iter().any(|id| id == w.label())
+        || (destination.is_none() && old.order.len() < 2)
     {
         return Ok(());
     }
@@ -313,7 +345,20 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     Ok(())
 }
 impl Group {
+    fn register(&mut self, id: &str) {
+        if is_home(id) {
+            self.order.insert(0, id.into());
+        } else {
+            self.order.push(id.into());
+        }
+    }
     pub fn reorder(&mut self, label: &str, index: usize) {
+        if is_home(label) {
+            return;
+        }
+        let index = index.saturating_add(usize::from(
+            self.order.first().is_some_and(|id| is_home(id)),
+        ));
         if index >= self.order.len() {
             return;
         }
@@ -328,10 +373,21 @@ impl Group {
 mod tests {
     use super::*;
     #[test]
+    fn home_stays_before_draggable_documents() {
+        let mut g = Group::default();
+        g.register("a");
+        g.register("home-workspace");
+        g.register("b");
+        g.reorder("b", 0);
+        g.reorder("home-workspace", 1);
+        assert_eq!(g.order, ["home-workspace", "b", "a"]);
+    }
+    #[test]
     fn moving_a_tab_keeps_its_identity() {
         let mut m = Group {
             order: vec!["a".into(), "b".into(), "c".into()],
             active: "b".into(),
+            ..Default::default()
         };
         m.reorder("b", 0);
         assert_eq!(m.order, ["b", "a", "c"]);

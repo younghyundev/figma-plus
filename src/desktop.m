@@ -58,7 +58,7 @@ static NSString *local(NSString *en, NSString *ko) {
     self.list.alignment=NSLayoutAttributeLeading;
     self.list.spacing=3;
     self.list.edgeInsets=NSEdgeInsetsMake(10,16,12,16);
-    [self row:local(@"Files",@"파일") key:@"files" icon:@"folder"];
+    [self row:local(@"Home",@"홈") key:@"files" icon:@"folder"];
     [self row:local(@"Open Copied Link",@"복사한 링크 열기") key:@"paste-link" icon:@"link"];
 }
 - (void)present {
@@ -72,7 +72,7 @@ static NSString *local(NSString *en, NSString *ko) {
     NSView *container=self.window.contentView;
     CGFloat height=NSHeight(scroll.frame);
     CGFloat y=container.isFlipped ? 44 : NSHeight(container.bounds)-height-44;
-    NSRect frame=NSMakeRect(12,y,NSWidth(scroll.frame),height);
+    NSRect frame=NSMakeRect(NSWidth(container.bounds)-NSWidth(scroll.frame)-12,y,NSWidth(scroll.frame),height);
     self.home=[[NSVisualEffectView alloc] initWithFrame:frame];
     self.home.material=NSVisualEffectMaterialPopover;
     self.home.blendingMode=NSVisualEffectBlendingModeWithinWindow;
@@ -82,7 +82,7 @@ static NSString *local(NSString *en, NSString *ko) {
     self.home.layer.masksToBounds=YES;
     self.home.layer.borderWidth=1;
     self.home.layer.borderColor=NSColor.separatorColor.CGColor;
-    self.home.autoresizingMask=NSViewMaxXMargin | (container.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    self.home.autoresizingMask=NSViewMinXMargin | (container.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
     [self.home addSubview:scroll];
     [container addSubview:self.home positioned:NSWindowAbove relativeTo:nil];
     // WebKit may take keyboard focus while loading. Dismiss only on an
@@ -134,7 +134,7 @@ void fp_install(void *raw,const char *source,FPCommand send) {
     desktop.strip.invoke=^(NSString *cmd){
         FPDesktop *d=weakDesktop;
         if (!d) return;
-        if (![cmd isEqual:@"home"]) [d dismiss];
+        if (![cmd isEqual:@"overview"]) [d dismiss];
         d.send(d.source.UTF8String,cmd.UTF8String);
     };
     [container addSubview:desktop.strip];
