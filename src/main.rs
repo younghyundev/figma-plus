@@ -10,6 +10,8 @@ fn allowed(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+mod memory;
+mod policy;
 mod session;
 mod tabs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +28,7 @@ fn open(
     let label = format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = app.clone();
     let source = label.clone();
+    let deferred = url.as_str() == "about:blank";
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
         .title("Canvas Preview")
         .tabbing_identifier("CanvasPreview")
@@ -59,11 +62,14 @@ fn open(
         .on_document_title_changed(move |win, title| {
             if !title.starts_with("canvas-probe-") {
                 let name: String = title.chars().filter(|c| !c.is_control()).take(90).collect();
-                let _ = win.set_title(if name.trim().is_empty() {
-                    "Canvas Preview"
-                } else {
-                    &name
-                });
+                policy::title(
+                    &win,
+                    if name.trim().is_empty() {
+                        "Canvas Preview"
+                    } else {
+                        &name
+                    },
+                );
             }
             if probe {
                 if let Some(bits) = title.strip_prefix("canvas-probe-") {
@@ -84,6 +90,9 @@ fn open(
         .build()?;
     if let Some(base) = parent {
         tabs::attach(&base, &w)?;
+    }
+    if !deferred {
+        policy::watch(&w);
     }
     Ok(w)
 }
@@ -108,6 +117,7 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(tabs::Pending::default())
+        .manage(policy::State::default())
         .menu(tabs::menu)
         .on_menu_event(|app, event| {
             if tabs::action(app, event.id().as_ref()).is_err() {
@@ -118,11 +128,57 @@ fn main() {
             let handle = app.handle().clone();
             if smoke {
                 tabs::smoke(&handle)?;
-                handle.exit(0);
+                std::thread::spawn(move || {
+                    for step in 0..3 {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                        let app = handle.clone();
+                        handle
+                            .run_on_main_thread(move || {
+                                if step == 1 {
+                                    let waiting = app
+                                        .webview_windows()
+                                        .into_values()
+                                        .find(|w| policy::pinned(&app, w.label()))
+                                        .unwrap();
+                                    waiting.close().unwrap();
+                                } else if step == 2 {
+                                    assert_eq!(app.webview_windows().len(), 2);
+                                    assert!(app
+                                        .state::<tabs::Pending>()
+                                        .lock()
+                                        .unwrap()
+                                        .is_empty());
+                                    assert!(app
+                                        .state::<policy::State>()
+                                        .lock()
+                                        .unwrap()
+                                        .has_history());
+                                    eprintln!("Closed tab captured");
+                                }
+                                let result = memory::sample(&app);
+                                eprintln!(
+                                    "WebContent processes={} MiB={}",
+                                    result.count,
+                                    result.bytes >> 20
+                                );
+                            })
+                            .unwrap();
+                    }
+                    handle.exit(0);
+                });
                 return Ok(());
             }
+            if !probe {
+                let file = app.path().app_local_data_dir()?.join("budget.txt");
+                handle.state::<policy::State>().lock().unwrap().budget =
+                    std::fs::read_to_string(file)
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .filter(|v| matches!(v, 2 | 4 | 8))
+                        .unwrap_or(0);
+            }
             let mut urls = if let Some(url) = explicit {
-                vec![url]
+                vec![(url, false)]
             } else if probe {
                 vec![]
             } else {
@@ -130,16 +186,27 @@ fn main() {
                 session::parse(&std::fs::read_to_string(file).unwrap_or_default())
             };
             if urls.is_empty() {
-                urls.push(Url::parse(HOME)?)
+                urls.push((Url::parse(HOME)?, false))
             }
-            let first = open(&handle, urls.remove(0), None, probe, false)?;
+            let (url, pinned) = urls.remove(0);
+            let first = open(&handle, url, None, probe, false)?;
+            if pinned {
+                policy::pin(&first, true)
+            }
             tabs::restore(&handle, &first, urls, false)?;
             if !probe {
+                let mut tick = 0;
                 std::thread::spawn(move || loop {
-                    std::thread::sleep(std::time::Duration::from_secs(5));
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    tick = (tick + 1) % 2;
                     let app = handle.clone();
                     if handle
-                        .run_on_main_thread(move || tabs::snapshot(&app))
+                        .run_on_main_thread(move || {
+                            tabs::snapshot(&app);
+                            if tick == 0 {
+                                policy::sweep(&app, false)
+                            }
+                        })
                         .is_err()
                     {
                         break;

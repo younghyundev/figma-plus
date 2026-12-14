@@ -1,4 +1,4 @@
-use crate::{allowed, open, session, Url, HOME};
+use crate::{allowed, open, policy, session, Url, HOME};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWindow, NSWindowOrderingMode};
 use tauri::{
     menu::{Menu, MenuItem, Submenu},
@@ -9,12 +9,21 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let tabs = Submenu::new(app, "Tabs", true)?;
     for (id, text, key) in [
+        ("reopen", "Reopen Closed Tab", "Cmd+Shift+T"),
+        ("pin", "Pin or Unpin Tab", "Cmd+Shift+P"),
+        ("memory", "Tab Memory", "Cmd+Shift+M"),
         ("new-tab", "New Tab", "Cmd+T"),
         ("paste-link", "Open Copied Figma Link", "Cmd+Shift+O"),
         ("next-tab", "Next Tab", "Ctrl+Tab"),
         ("prev-tab", "Previous Tab", "Ctrl+Shift+Tab"),
     ] {
         tabs.append(&MenuItem::with_id(app, id, text, true, Some(key))?)?;
+    }
+    for (id, title) in [
+        ("budget", "Memory Limit…"),
+        ("sleep", "Sleep Inactive Files Tabs"),
+    ] {
+        tabs.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
     }
     for i in 1..=9 {
         tabs.append(&MenuItem::with_id(
@@ -30,7 +39,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 // Called only from the AppKit main thread. The Tauri window owns this NSWindow.
-fn native(window: &WebviewWindow) -> tauri::Result<&NSWindow> {
+pub fn native(window: &WebviewWindow) -> tauri::Result<&NSWindow> {
     Ok(unsafe { &*window.ns_window()?.cast::<NSWindow>() })
 }
 pub fn attach(parent: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
@@ -47,6 +56,9 @@ fn focused(app: &AppHandle) -> Option<WebviewWindow> {
 }
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     let current = focused(app);
+    if matches!(id, "reopen" | "pin" | "memory" | "budget" | "sleep") {
+        return policy::action(app, current, id);
+    }
     if matches!(id, "new-tab" | "paste-link") {
         let url = if id == "new-tab" {
             Url::parse(HOME).unwrap()
@@ -92,11 +104,11 @@ pub type Pending = std::sync::Mutex<std::collections::HashMap<String, Url>>;
 pub fn restore(
     app: &AppHandle,
     first: &WebviewWindow,
-    urls: Vec<Url>,
+    urls: Vec<(Url, bool)>,
     private: bool,
 ) -> tauri::Result<()> {
     let mut sleeping = Vec::new();
-    for (i, url) in urls.into_iter().enumerate().rev() {
+    for (i, (url, pinned)) in urls.into_iter().enumerate().rev() {
         let w = open(
             app,
             Url::parse("about:blank").unwrap(),
@@ -109,34 +121,14 @@ pub fn restore(
             .lock()
             .unwrap()
             .insert(w.label().to_owned(), url);
+        if pinned {
+            policy::pin(&w, true)
+        }
         sleeping.push(w);
     }
     native(first)?.makeKeyAndOrderFront(None);
     for w in sleeping {
-        let handle = app.clone();
-        let label = w.label().to_owned();
-        w.on_window_event(move |event| match event {
-            tauri::WindowEvent::Focused(true) => {
-                if let Some(tab) = handle.get_webview_window(&label) {
-                    if native(&tab).is_ok_and(|n| n.isKeyWindow()) {
-                        let target = handle.state::<Pending>().lock().unwrap().remove(&label);
-                        if let Some(url) = target {
-                            if tab.navigate(url.clone()).is_err() {
-                                handle
-                                    .state::<Pending>()
-                                    .lock()
-                                    .unwrap()
-                                    .insert(label.clone(), url);
-                            }
-                        }
-                    }
-                }
-            }
-            tauri::WindowEvent::Destroyed => {
-                handle.state::<Pending>().lock().unwrap().remove(&label);
-            }
-            _ => (),
-        });
+        policy::watch(&w);
     }
     Ok(())
 }
@@ -146,22 +138,42 @@ pub fn snapshot(app: &AppHandle) {
     if windows.is_empty() {
         return;
     }
-    windows.sort_by_key(|w| (!w.is_focused().unwrap_or(false), w.label().to_owned()));
+    windows.sort_by_key(|w| {
+        (
+            !w.is_focused().unwrap_or(false),
+            !policy::pinned(app, w.label()),
+            w.label().to_owned(),
+        )
+    });
     let mut lines = vec![];
     for w in windows.iter().take(session::LIMIT) {
+        let prefix = if policy::pinned(app, w.label()) {
+            "* "
+        } else {
+            ""
+        };
         if let Some(saved) = app.state::<Pending>().lock().unwrap().get(w.label()) {
-            lines.push(saved.to_string());
+            lines.push(format!("{prefix}{saved}"));
             continue;
         }
         let Ok(url) = w.url() else { return };
         if url.as_str() == "about:blank" {
             return;
         }
-        lines.push(session::document(&url).unwrap_or_else(|| HOME.to_string()));
+        lines.push(
+            prefix.to_string() + &session::document(&url).unwrap_or_else(|| HOME.to_string()),
+        );
+    }
+    let data = lines.join("\n");
+    let state = app.state::<policy::State>();
+    if state.lock().unwrap().last_snapshot == data {
+        return;
     }
     if let Ok(dir) = app.path().app_local_data_dir() {
-        if session::save(&dir.join("tabs.txt"), &lines.join("\n")).is_err() {
+        if session::save(&dir.join("tabs.txt"), &data).is_err() {
             eprintln!("Could not save tabs")
+        } else {
+            state.lock().unwrap().last_snapshot = data;
         }
     }
 }
@@ -172,9 +184,16 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 2);
     native(&a)?.makeKeyAndOrderFront(None);
     assert_eq!(native(&b)?.tabbedWindows().unwrap().count(), 2);
-    restore(app, &a, vec![Url::parse(HOME).unwrap()], true)?;
+    restore(app, &a, vec![(Url::parse(HOME).unwrap(), true)], true)?;
     assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 3);
     assert_eq!(app.state::<Pending>().lock().unwrap().len(), 1);
-    eprintln!("Native tab group and deferred restore OK");
+    assert_eq!(
+        app.webview_windows()
+            .values()
+            .filter(|w| policy::pinned(app, w.label()))
+            .count(),
+        1
+    );
+    eprintln!("Native tab group, pin and deferred restore OK");
     Ok(())
 }

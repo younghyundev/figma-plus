@@ -1,0 +1,255 @@
+use crate::{allowed, memory, session, tabs, Url, HOME};
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::Mutex,
+    time::Instant,
+};
+use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+
+pub type State = Mutex<Policy>;
+#[derive(Default)]
+pub struct Policy {
+    pinned: HashSet<String>,
+    pub budget: u64,
+    idle: HashMap<String, Instant>,
+    closed: VecDeque<Url>,
+    pub last_snapshot: String,
+}
+impl Policy {
+    pub fn has_history(&self) -> bool {
+        !self.closed.is_empty()
+    }
+    fn push(&mut self, url: Url) {
+        self.closed.push_front(url);
+        self.closed.truncate(12)
+    }
+}
+
+pub fn pinned(app: &AppHandle, label: &str) -> bool {
+    app.state::<State>().lock().unwrap().pinned.contains(label)
+}
+pub fn pin(w: &WebviewWindow, yes: bool) {
+    let app = w.app_handle();
+    let state = app.state::<State>();
+    let mut p = state.lock().unwrap();
+    if yes {
+        p.pinned.insert(w.label().into());
+    } else {
+        p.pinned.remove(w.label());
+    }
+    drop(p);
+    let old = w.title().unwrap_or_default();
+    title(w, &old)
+}
+pub fn title(w: &WebviewWindow, name: &str) {
+    let pending = w
+        .app_handle()
+        .state::<tabs::Pending>()
+        .lock()
+        .unwrap()
+        .contains_key(w.label());
+    if pending && (name == "about:blank" || name == "Canvas Preview") {
+        return;
+    }
+    let name = name.trim_start_matches("★ ");
+    let text = if pinned(w.app_handle(), w.label()) {
+        format!("★ {name}")
+    } else {
+        name.into()
+    };
+    let _ = w.set_title(&text);
+}
+fn files(url: &Url) -> bool {
+    allowed(url) && (url.path() == "/files" || url.path().starts_with("/files/"))
+}
+fn reopen_url(w: &WebviewWindow) -> Option<Url> {
+    let app = w.app_handle();
+    if let Some(url) = app.state::<tabs::Pending>().lock().unwrap().get(w.label()) {
+        return Some(url.clone());
+    }
+    let url = w.url().ok()?;
+    if files(&url) {
+        return Url::parse(HOME).ok();
+    }
+    Url::parse(&session::document(&url)?).ok()
+}
+
+pub fn watch(w: &WebviewWindow) {
+    let app = w.app_handle().clone();
+    let id = w.label().to_string();
+    w.on_window_event(move |event| {
+        let state = app.state::<State>();
+        match event {
+            WindowEvent::CloseRequested { .. } => {
+                if let Some(url) = app.get_webview_window(&id).and_then(|w| reopen_url(&w)) {
+                    state.lock().unwrap().push(url)
+                }
+            }
+            WindowEvent::Destroyed => {
+                app.state::<tabs::Pending>().lock().unwrap().remove(&id);
+                let mut p = state.lock().unwrap();
+                p.idle.remove(&id);
+                p.pinned.remove(&id);
+            }
+            WindowEvent::Focused(true) => {
+                state.lock().unwrap().idle.remove(&id);
+                if let Some(tab) = app.get_webview_window(&id) {
+                    if tabs::native(&tab).is_ok_and(|n| n.isKeyWindow()) {
+                        let target = app.state::<tabs::Pending>().lock().unwrap().remove(&id);
+                        if let Some(url) = target {
+                            if tab.navigate(url.clone()).is_err() {
+                                app.state::<tabs::Pending>()
+                                    .lock()
+                                    .unwrap()
+                                    .insert(id.clone(), url);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    });
+}
+
+pub fn action(app: &AppHandle, current: Option<WebviewWindow>, id: &str) -> tauri::Result<()> {
+    let state = app.state::<State>();
+    let budget = state.lock().unwrap().budget;
+    match id {
+        "reopen" => {
+            let target = state.lock().unwrap().closed.pop_front();
+            if let Some(url) = target {
+                if let Err(err) = crate::open(app, url.clone(), current, false, false) {
+                    state.lock().unwrap().push(url);
+                    return Err(err);
+                }
+            } else {
+                objc2_app_kit::NSBeep()
+            }
+        }
+        "pin" => {
+            if let Some(w) = current {
+                pin(&w, !pinned(app, w.label()))
+            }
+        }
+        "memory" => memory::show(app, budget),
+        "budget" => {
+            let current = if budget == 0 {
+                "Off".to_owned()
+            } else {
+                format!("{budget} GiB")
+            };
+            let body=format!("Current limit is {current}. Hidden Files tabs sleep after 15 minutes or after 1 minute over budget. Editors and pinned tabs stay loaded. Returning opens Files home and clears filters.");
+            let selection = memory::alert(
+                "Web content soft limit",
+                &body,
+                &["Cancel", "Off", "2 GiB", "4 GiB", "8 GiB"],
+            );
+            if let Some(&limit) = [0, 2, 4, 8].get((selection - 1) as usize) {
+                state.lock().unwrap().budget = limit;
+                if let Ok(dir) = app.path().app_local_data_dir() {
+                    if session::save(&dir.join("budget.txt"), &limit.to_string()).is_err() {
+                        memory::alert(
+                            "Setting could not be saved",
+                            "This selection will only apply until you quit.",
+                            &["OK"],
+                        );
+                    }
+                }
+            }
+        }
+        "sleep" => sweep(app, true),
+        _ => (),
+    }
+    Ok(())
+}
+
+fn eligible(seconds: u64, manual: bool, pressure: bool) -> bool {
+    manual || seconds >= if pressure { 60 } else { 900 }
+}
+
+pub fn sweep(app: &AppHandle, manual: bool) {
+    let state = app.state::<State>();
+    let budget = state.lock().unwrap().budget;
+    if !manual && budget == 0 {
+        state.lock().unwrap().idle.clear();
+        return;
+    }
+    let mut candidates = vec![];
+    for w in app.webview_windows().into_values() {
+        let id = w.label();
+        if pinned(app, id)
+            || !tabs::native(&w).is_ok_and(|n| !n.isVisible() && !n.isKeyWindow())
+            || !w.url().is_ok_and(|url| files(&url))
+        {
+            state.lock().unwrap().idle.remove(id);
+            continue;
+        }
+        let seconds = state
+            .lock()
+            .unwrap()
+            .idle
+            .entry(id.to_owned())
+            .or_insert_with(Instant::now)
+            .elapsed()
+            .as_secs();
+        candidates.push((seconds, w))
+    }
+    let pressure = !manual
+        && candidates.iter().any(|(s, _)| *s >= 60)
+        && memory::sample(app).bytes > (budget << 30);
+    let mut slept = 0;
+    for (seconds, w) in candidates {
+        if !eligible(seconds, manual, pressure) || !w.url().is_ok_and(|url| files(&url)) {
+            continue;
+        }
+        if w.navigate(Url::parse("about:blank").unwrap()).is_ok() {
+            app.state::<tabs::Pending>()
+                .lock()
+                .unwrap()
+                .insert(w.label().into(), Url::parse(HOME).unwrap());
+            let _ = w.set_title("◌  Files");
+            slept += 1;
+        }
+    }
+    if manual {
+        memory::alert(
+            "Sleep inactive Files tabs",
+            &format!(
+                "{slept} tabs put to sleep. Pinned tabs, visible pages and editors stay open."
+            ),
+            &["OK"],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sleep_is_limited_to_files() {
+        for s in [
+            "https://www.figma.com/design/key",
+            "https://www.figma.com/files-other",
+            "https://evil.test/files/",
+            "https://www.figma.com/login",
+        ] {
+            assert!(!files(&Url::parse(s).unwrap()))
+        }
+        assert!(files(&Url::parse(HOME).unwrap()));
+        assert!(!eligible(59, false, true));
+        assert!(eligible(60, false, true));
+        assert!(!eligible(899, false, false));
+        assert!(eligible(900, false, false));
+        assert!(eligible(0, true, false));
+    }
+    #[test]
+    fn recent_history_is_bounded_and_lifo() {
+        let mut p = Policy::default();
+        for i in 0..20 {
+            p.push(Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap())
+        }
+        assert_eq!(p.closed.len(), 12);
+        assert_eq!(p.closed.pop_front().unwrap().path(), "/design/19")
+    }
+}

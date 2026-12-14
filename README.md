@@ -15,10 +15,13 @@ open 'target/release/Canvas Preview.app'
 
 The optional argument accepts a Figma HTTPS link, including a design file. The script creates an ad hoc signed app for local testing only. It is not notarized.
 
-## Native tabs in 0.2
+## Native tabs in 0.3
 
 | Shortcut | Action |
 | --- | --- |
+| ⌘⇧T | Reopen the most recently closed document or Files tab |
+| ⌘⇧P | Pin or unpin the current tab (★) |
+| ⌘⇧M | Show web content process memory by tab |
 | ⌘T | Open the files page in a new tab |
 | ⌘W | Close the current tab |
 | ⌘1 through ⌘9 | Select a tab by its position in the macOS tab bar |
@@ -27,9 +30,19 @@ The optional argument accepts a Figma HTTPS link, including a design file. The s
 
 The Tabs menu exposes the shortcuts. A webpage request for a new window with a recognized Figma document link opens a tab. Links clicked outside the app still use the system defaults.
 
-Every five seconds the app checks up to eight open tabs, prioritizing the focused tab. It stores canonical document URLs containing file IDs in a user-only file at `~/Library/Application Support/dev.younghyun.canvaspreview/tabs.txt`. Names, fragments and query strings are omitted. Other locations restore as Files. Treat file IDs as private. Closing the last window can leave the last snapshot for the next launch. Restoring a session does not preserve tab order, zoom, selection or unsynced edits.
+Every 15 seconds the app checks up to eight open tabs, prioritizing the focused tab and then pins. Unchanged snapshots skip disk access. It stores canonical document URLs containing file IDs in a user-only file at `~/Library/Application Support/dev.younghyun.canvaspreview/tabs.txt`. Names, fragments and query strings are omitted. Other locations restore as Files. Treat file IDs as private. Closing the last window can leave the last snapshot for the next launch. Restoring a session does not preserve tab order, zoom, selection or unsynced edits.
 
-At startup only the first page loads immediately. Select a numbered placeholder to load its document. Already loaded tabs are never forcibly unloaded. Confirm sync in Figma before closing a tab. Probe mode skips session loading and saving.
+At startup only the first page loads immediately. Select a numbered placeholder to load its document. Pins survive session restore and prevent sleep. You can still close pinned tabs. The last 12 closed document or Files URLs are kept in memory until quit, using the same sanitized URLs as restore. Confirm sync in Figma before closing a tab. Probe mode skips session loading and saving.
+
+## Memory and sleep
+
+In **Tabs → Memory Limit**, choose Off (default), 2, 4 or 8 GiB. The app checks hidden, unpinned Files pages every 30 seconds when enabled. They sleep after 15 minutes of inactivity, or after one minute if the measured total exceeds the limit. The limit is advisory. The app never unloads a design editor to meet it. The setting is stored in budget.txt beside the tab snapshot.
+
+**Tabs → Sleep Inactive Files Tabs** immediately navigates eligible pages to a blank page, even with automatic sleep off. Selecting a sleeping tab returns to Files home. Folder selection, search filters and in-progress Files page actions may be lost. Pin tabs during imports. WebKit may retain memory after navigation.
+
+**Tabs → Tab Memory** reads the main WebContent process footprint for each tab, including any measurable sleeping processes. Shared processes count once. The measurement excludes the app host, GPU, network services and any unavailable processes. It uses a private WKWebView selector guarded by a runtime availability check. This may stop working on other macOS versions and is unsuitable for App Store distribution. No diagnostics are sent to a server.
+
+For a repeatable check, run the smoke test below. It uses temporary sessions, opens two Files pages plus a deferred tab, samples process memory three times and checks close history. It does not measure authenticated editor performance. For comparative tests use identical documents, tab counts, zoom and idle intervals and compare whole-app footprints separately.
 
 ## Compatibility check
 
