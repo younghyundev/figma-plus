@@ -9,6 +9,9 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let tabs = Submenu::new(app, "Tabs", true)?;
     for (id, text, key) in [
+        ("home", "Home", "Cmd+Shift+H"),
+        ("back", "Back", "Cmd+["),
+        ("forward", "Forward", "Cmd+]"),
         ("find", "Find Tab…", "Cmd+Shift+A"),
         ("sleep-doc", "Sleep Document Tab…", "Cmd+Option+S"),
         ("reopen", "Reopen Closed Tab", "Cmd+Shift+T"),
@@ -62,6 +65,15 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
         return crate::picker::find(app);
     }
     let current = focused(app);
+    if matches!(id, "home" | "back" | "forward") {
+        if let Some(w) = current {
+            match id {
+                "home" => crate::desktop::home(&w)?,
+                _ => crate::desktop::history(&w, id == "forward")?,
+            }
+        }
+        return Ok(());
+    }
     if id == "sleep-doc" {
         if let Some(w) = current {
             policy::sleep_document(&w)

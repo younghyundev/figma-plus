@@ -6,6 +6,12 @@ use std::{
 };
 use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
 
+#[derive(Clone)]
+pub struct Closed {
+    pub id: String,
+    pub title: String,
+    pub url: Url,
+}
 pub type State = Mutex<Policy>;
 #[derive(Default)]
 pub struct Policy {
@@ -14,15 +20,15 @@ pub struct Policy {
     timers: HashMap<String, (Url, Instant)>,
     pub budget: u64,
     idle: HashMap<String, Instant>,
-    closed: VecDeque<Url>,
+    pub closed: VecDeque<Closed>,
     pub last_snapshot: String,
 }
 impl Policy {
     pub fn has_history(&self) -> bool {
         !self.closed.is_empty()
     }
-    fn push(&mut self, url: Url) {
-        self.closed.push_front(url);
+    fn push(&mut self, item: Closed) {
+        self.closed.push_front(item);
         self.closed.truncate(12)
     }
 }
@@ -62,7 +68,7 @@ pub fn title(w: &WebviewWindow, name: &str) {
     };
     let _ = w.set_title(&text);
 }
-fn files(url: &Url) -> bool {
+pub fn files(url: &Url) -> bool {
     allowed(url) && (url.path() == "/files" || url.path().starts_with("/files/"))
 }
 fn reopen_url(w: &WebviewWindow) -> Option<Url> {
@@ -84,8 +90,15 @@ pub fn watch(w: &WebviewWindow) {
         let state = app.state::<State>();
         match event {
             WindowEvent::CloseRequested { .. } => {
-                if let Some(url) = app.get_webview_window(&id).and_then(|w| reopen_url(&w)) {
-                    state.lock().unwrap().push(url)
+                if let Some(w) = app.get_webview_window(&id) {
+                    if let Some(url) = reopen_url(&w) {
+                        let title = w.title().unwrap_or_default();
+                        state.lock().unwrap().push(Closed {
+                            id: id.clone(),
+                            title,
+                            url,
+                        });
+                    }
                 }
             }
             WindowEvent::Destroyed => {
@@ -123,9 +136,9 @@ pub fn action(app: &AppHandle, current: Option<WebviewWindow>, id: &str) -> taur
     match id {
         "reopen" => {
             let target = state.lock().unwrap().closed.pop_front();
-            if let Some(url) = target {
-                if let Err(err) = crate::open(app, url.clone(), current, false, false) {
-                    state.lock().unwrap().push(url);
+            if let Some(item) = target {
+                if let Err(err) = crate::open(app, item.url.clone(), current, false, false) {
+                    state.lock().unwrap().push(item);
                     return Err(err);
                 }
             } else {
@@ -420,9 +433,13 @@ mod tests {
     fn recent_history_is_bounded_and_lifo() {
         let mut p = Policy::default();
         for i in 0..20 {
-            p.push(Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap())
+            p.push(Closed {
+                id: i.to_string(),
+                title: format!("File {i}"),
+                url: Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
+            })
         }
         assert_eq!(p.closed.len(), 12);
-        assert_eq!(p.closed.pop_front().unwrap().path(), "/design/19")
+        assert_eq!(p.closed.pop_front().unwrap().url.path(), "/design/19")
     }
 }

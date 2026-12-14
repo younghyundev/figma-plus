@@ -15,7 +15,15 @@ open 'target/release/figma-plus.app'
 
 The optional argument accepts a Figma HTTPS link, including a design file. The script creates an ad hoc signed app for local testing only. It is not notarized.
 
-## Native tabs in 0.4
+## Desktop controls in 0.5
+
+Click Home or press ⌘⇧H to see pinned tabs, open tabs and recently closed documents. Select a row to switch tabs or reopen a document. The app keeps the recently closed list in memory and clears it when you quit.
+
+The title bar also lets you search tabs, open a copied link and create a new Files tab. Home opens over the editor so you can stay on the current page. Choose Files to return to an open file browser or open one in a new tab.
+
+Rust manages the session and tab actions. AppKit draws the desktop controls. WKWebView still runs the Figma editor and cloud file browser.
+
+## Native tabs
 
 | Shortcut | Action |
 | --- | --- |

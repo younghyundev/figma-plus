@@ -10,6 +10,7 @@ fn allowed(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+mod desktop;
 mod memory;
 mod picker;
 mod policy;
@@ -93,6 +94,7 @@ fn open(
             }
         })
         .build()?;
+    desktop::install(&w)?;
     if let Some(base) = parent {
         tabs::attach(&base, &w)?;
     }
@@ -134,12 +136,25 @@ fn main() {
             if smoke {
                 picker::smoke();
                 tabs::smoke(&handle)?;
+                let home_window = handle
+                    .webview_windows()
+                    .into_values()
+                    .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
+                    .unwrap();
                 std::thread::spawn(move || {
                     for step in 0..3 {
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
+                        let visible = home_window.clone();
                         handle
                             .run_on_main_thread(move || {
+                                if step < 2 {
+                                    if step == 0 {
+                                        desktop::home(&visible).unwrap()
+                                    } else {
+                                        desktop::smoke(&visible).unwrap()
+                                    }
+                                }
                                 if step == 1 {
                                     let waiting = app
                                         .webview_windows()
