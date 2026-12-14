@@ -1,3 +1,4 @@
+pub mod review;
 use crate::strip::{self, Caption};
 use crate::Tab;
 use crate::{allowed, memory, picker, session, Url, HOME};
@@ -21,6 +22,7 @@ pub struct Policy {
     pub status: bool,
     timers: HashMap<String, (Url, Instant)>,
     pub budget: u64,
+    documents: HashMap<String, (Url, Instant)>,
     idle: HashMap<String, Instant>,
     pub closed: VecDeque<Closed>,
     pub last_snapshot: String,
@@ -45,6 +47,7 @@ pub fn pin(w: &Tab, yes: bool) {
     let app = w.app_handle();
     let state = app.state::<State>();
     let mut p = state.lock().unwrap();
+    p.documents.remove(w.label());
     if yes {
         p.timers.remove(w.label());
         p.pinned.insert(w.label().into());
@@ -88,6 +91,7 @@ pub fn forget(app: &AppHandle, id: &str, item: Option<Closed>) {
     if let Some(item) = item {
         p.push(item)
     }
+    p.documents.remove(id);
     p.idle.remove(id);
     p.pinned.remove(id);
     p.timers.remove(id);
@@ -97,6 +101,7 @@ pub fn activate(w: &Tab) {
     let state = app.state::<State>();
     {
         let mut p = state.lock().unwrap();
+        p.documents.remove(w.label());
         p.idle.remove(w.label());
         p.timers.remove(w.label());
     }
@@ -298,6 +303,9 @@ fn eligible(seconds: u64, manual: bool, pressure: bool) -> bool {
 }
 
 pub fn sweep(app: &AppHandle, manual: bool) {
+    if !manual {
+        review::observe(app, Instant::now());
+    }
     let state = app.state::<State>();
     let budget = state.lock().unwrap().budget;
     if !manual && budget == 0 {

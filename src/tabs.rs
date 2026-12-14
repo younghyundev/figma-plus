@@ -28,6 +28,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     for (id, title) in [
         ("status", "Toggle Menu Bar RAM"),
         ("budget", "Memory Limit…"),
+        ("review", "Review Inactive Tabs…"),
         ("sleep", "Sleep Inactive Files Tabs"),
     ] {
         tabs.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
@@ -46,6 +47,10 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    if id == "review" {
+        policy::review::show(app);
+        return Ok(());
+    }
     if id == "find" {
         return crate::picker::find(app);
     }
@@ -240,7 +245,7 @@ pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<(
     assert!(!tab.sleep(&Url::parse(HOME).unwrap())?);
     let name = tab.title()?;
     let old_pid = crate::memory::renderer(tab);
-    assert!(tab.sleep(&url)?);
+    policy::review::smoke(app, tab);
     if let Some(pid) = old_pid {
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(2));

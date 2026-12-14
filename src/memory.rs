@@ -46,7 +46,7 @@ pub(crate) fn renderer(w: &Tab) -> Option<i32> {
     (value > 0).then_some(value)
 }
 
-fn footprint(pid: i32) -> Option<u64> {
+pub(crate) fn footprint(pid: i32) -> Option<u64> {
     usage(pid).map(|info| info.ri_phys_footprint)
 }
 pub(crate) fn usage(pid: i32) -> Option<libc::rusage_info_v2> {
@@ -144,8 +144,13 @@ pub fn show(app: &AppHandle, budget: u64) {
     } else {
         format!("Web content · {} MiB", sample.bytes >> 20)
     };
-    alert(&heading,
-        &format!("{} processes · Soft limit: {limit}\n\n{}\n\nShared processes count once. Excludes GPU, networking and unavailable readings.",sample.count,sample.rows.join("\n")), &["OK"]);
+    let body = format!(
+        "{} processes · Soft limit: {limit}\n\n{}\n\nShared processes count once. Excludes GPU, networking and unavailable readings.",
+        sample.count, sample.rows.join("\n")
+    );
+    if alert(&heading, &body, &["OK", "Review Inactive Tabs…"]) == 1 {
+        crate::policy::review::show(app);
+    }
 }
 
 #[cfg(test)]
