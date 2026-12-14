@@ -1,6 +1,6 @@
 use crate::strip::{self, Caption};
 use crate::Tab;
-use crate::{allowed, memory, picker, session, tabs, Url, HOME};
+use crate::{allowed, memory, picker, session, Url, HOME};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
@@ -56,15 +56,6 @@ pub fn pin(w: &Tab, yes: bool) {
     title(w, &old)
 }
 pub fn title(w: &Tab, name: &str) {
-    let pending = w
-        .app_handle()
-        .state::<tabs::Pending>()
-        .lock()
-        .unwrap()
-        .contains_key(w.label());
-    if pending && (name == "about:blank" || name == "figma-plus") {
-        return;
-    }
     let name = name.trim_start_matches("★ ");
     let text = if pinned(w.app_handle(), w.label()) {
         format!("★ {name}")
@@ -77,10 +68,6 @@ pub fn files(url: &Url) -> bool {
     allowed(url) && (url.path() == "/files" || url.path().starts_with("/files/"))
 }
 fn reopen_url(w: &Tab) -> Option<Url> {
-    let app = w.app_handle();
-    if let Some(url) = app.state::<tabs::Pending>().lock().unwrap().get(w.label()) {
-        return Some(url.clone());
-    }
     let url = w.url().ok()?;
     if files(&url) {
         return Url::parse(HOME).ok();
@@ -96,7 +83,6 @@ pub fn closed_item(w: &Tab) -> Option<Closed> {
     })
 }
 pub fn forget(app: &AppHandle, id: &str, item: Option<Closed>) {
-    app.state::<tabs::Pending>().lock().unwrap().remove(id);
     let state = app.state::<State>();
     let mut p = state.lock().unwrap();
     if let Some(item) = item {
@@ -113,19 +99,6 @@ pub fn activate(w: &Tab) {
         let mut p = state.lock().unwrap();
         p.idle.remove(w.label());
         p.timers.remove(w.label());
-    }
-    let target = app
-        .state::<tabs::Pending>()
-        .lock()
-        .unwrap()
-        .remove(w.label());
-    if let Some(url) = target {
-        if w.navigate(url.clone()).is_err() {
-            app.state::<tabs::Pending>()
-                .lock()
-                .unwrap()
-                .insert(w.label().to_owned(), url);
-        }
     }
 }
 
@@ -212,24 +185,12 @@ pub fn scheduled(w: &Tab) -> bool {
 }
 
 fn unload(w: &Tab, expected: &Url) {
-    let app = w.app_handle();
-    if !picker::background(w, false)
-        || pinned(app, w.label())
-        || w.url().ok().as_ref() != Some(expected)
-    {
-        return;
-    }
-    let Some(saved) = session::document(expected).and_then(|s| Url::parse(&s).ok()) else {
-        return;
-    };
-    let name = w.title().unwrap_or_default();
-    if w.navigate(Url::parse("about:blank").unwrap()).is_ok() {
-        app.state::<tabs::Pending>()
-            .lock()
-            .unwrap()
-            .insert(w.label().to_owned(), saved);
-        let _ = w.set_title(&format!("◌  {name}"));
-        picker::decorate(w);
+    if session::document(expected).is_some() && w.sleep(expected).is_err() {
+        memory::alert(
+            "Could not put tab to sleep",
+            "The document is still open.",
+            &["OK"],
+        );
     }
 }
 
@@ -237,12 +198,7 @@ fn unload(w: &Tab, expected: &Url) {
 // infer saving from network idleness or the absence of an error banner.
 pub fn sleep_document(w: &Tab) {
     let app = w.app_handle();
-    if app
-        .state::<tabs::Pending>()
-        .lock()
-        .unwrap()
-        .contains_key(w.label())
-    {
+    if w.sleeping() {
         let _ = strip::select(w);
         return;
     }
@@ -269,10 +225,10 @@ pub fn sleep_document(w: &Tab) {
     let choice = memory::alert(
         "Has this document finished syncing?",
         concat!(
-            "Check Figma before continuing. Unsynced changes, selection and zoom may be lost. ",
+            "Deep sleep closes the webview and reloads the link on return. Unsynced edits, undo history and zoom may be lost. ",
             "This switches to another tab. Returning to this tab cancels the timer."
         ),
-        &["Cancel", "Synced — Sleep Now", "Synced — Sleep in 15 min"],
+        &["Cancel", "Synced — Deep Sleep Now", "Synced — Sleep in 15 min"],
     );
     if !matches!(choice, 1 | 2) || w.url().ok().as_ref() != Some(&url) || pinned(app, w.label()) {
         return;
@@ -318,7 +274,7 @@ pub fn run_scheduled(app: &AppHandle) {
     let state = app.state::<State>();
     let timers = state.lock().unwrap().timers.clone();
     for (id, (url, start)) in timers {
-        let Some(w) = app.get_webview(&id) else {
+        let Some(w) = Tab::get(app, &id) else {
             continue;
         };
         let action = timer_action(
@@ -349,9 +305,10 @@ pub fn sweep(app: &AppHandle, manual: bool) {
         return;
     }
     let mut candidates = vec![];
-    for w in app.webviews().into_values() {
+    for w in Tab::all(app) {
         let id = w.label();
-        if (!manual && strip::is_home(id))
+        if w.sleeping()
+            || (!manual && strip::is_home(id))
             || pinned(app, id)
             || w.selected()
             || !w.url().is_ok_and(|url| files(&url))
@@ -374,16 +331,13 @@ pub fn sweep(app: &AppHandle, manual: bool) {
         && memory::sample(app).bytes > (budget << 30);
     let mut slept = 0;
     for (seconds, w) in candidates {
-        if !eligible(seconds, manual, pressure) || !w.url().is_ok_and(|url| files(&url)) {
+        if !eligible(seconds, manual, pressure) {
             continue;
         }
-        if w.navigate(Url::parse("about:blank").unwrap()).is_ok() {
-            app.state::<tabs::Pending>()
-                .lock()
-                .unwrap()
-                .insert(w.label().into(), Url::parse(HOME).unwrap());
-            let _ = w.set_title("◌  Files");
-            slept += 1;
+        if let Ok(url) = w.url() {
+            if files(&url) && w.sleep(&url).unwrap_or(false) {
+                slept += 1;
+            }
         }
     }
     if manual {

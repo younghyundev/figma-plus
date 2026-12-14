@@ -1,0 +1,217 @@
+//! A native tab outlives its WebKit renderer. Keep only IDs in app state:
+//! retaining a Webview or Window here would also retain the application.
+use crate::{desktop, policy, session, strip, AppHandle, Manager, Url, HOME};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    },
+};
+use tauri::{Webview, Window};
+
+pub type Registry = Mutex<HashMap<String, Record>>;
+pub struct Record {
+    host: String,
+    private: bool,
+    page: Page,
+}
+enum Page {
+    Live(String),
+    Sleeping(Url),
+}
+
+#[derive(Clone)]
+pub struct Tab {
+    id: String,
+    host: Window,
+}
+
+impl Tab {
+    pub fn new(host: &Window, url: Url, private: bool, home: bool) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let id = if home {
+            format!("home-{}", host.label())
+        } else {
+            format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed))
+        };
+        host.state::<Registry>().lock().unwrap().insert(
+            id.clone(),
+            Record {
+                host: host.label().into(),
+                private,
+                page: Page::Sleeping(url),
+            },
+        );
+        Self {
+            id,
+            host: host.clone(),
+        }
+    }
+    pub fn get(app: &AppHandle, id: &str) -> Option<Self> {
+        let host = app
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(id)?
+            .host
+            .clone();
+        Some(Self {
+            id: id.into(),
+            host: app.get_window(&host)?,
+        })
+    }
+    pub fn all(app: &AppHandle) -> Vec<Self> {
+        strip::all_tabs(app)
+            .iter()
+            .filter_map(|id| Self::get(app, id))
+            .collect()
+    }
+    pub fn label(&self) -> &str {
+        &self.id
+    }
+    pub fn app_handle(&self) -> &AppHandle {
+        self.host.app_handle()
+    }
+    pub fn window(&self) -> Window {
+        let id = self
+            .host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .map(|r| r.host.clone());
+        id.filter(|id| id != self.host.label())
+            .and_then(|id| self.app_handle().get_window(&id))
+            .unwrap_or_else(|| self.host.clone())
+    }
+    pub fn forget(app: &AppHandle, id: &str) {
+        app.state::<Registry>().lock().unwrap().remove(id);
+    }
+    pub fn sleeping(&self) -> bool {
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .is_some_and(|r| matches!(r.page, Page::Sleeping(_)))
+    }
+    pub fn view(&self) -> tauri::Result<Webview> {
+        let id = {
+            let registry = self.host.state::<Registry>();
+            let records = registry.lock().unwrap();
+            match records.get(&self.id).map(|r| &r.page) {
+                Some(Page::Live(id)) => id.clone(),
+                _ => return Err(tauri::Error::WebviewNotFound),
+            }
+        };
+        self.app_handle()
+            .get_webview(&id)
+            .ok_or(tauri::Error::WebviewNotFound)
+    }
+    pub fn url(&self) -> tauri::Result<Url> {
+        if let Some(Record {
+            page: Page::Sleeping(url),
+            ..
+        }) = self.host.state::<Registry>().lock().unwrap().get(&self.id)
+        {
+            return Ok(url.clone());
+        }
+        self.view()?.url()
+    }
+    pub fn wake(&self, probe: bool) -> tauri::Result<Webview> {
+        let registry = self.host.state::<Registry>();
+        let target = {
+            let records = registry.lock().unwrap();
+            let r = records.get(&self.id).ok_or(tauri::Error::WebviewNotFound)?;
+            match &r.page {
+                Page::Sleeping(url) => Some((url.clone(), r.private)),
+                Page::Live(_) => None,
+            }
+        };
+        let Some((url, private)) = target else {
+            return self.view();
+        };
+        // Keep the saved address until creation succeeds, so a failure can be retried.
+        let view = crate::create_view(self, url, probe, private)?;
+        registry
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .ok_or(tauri::Error::WebviewNotFound)?
+            .page = Page::Live(view.label().into());
+        desktop::update(self, Some("—"));
+        Ok(view)
+    }
+    pub fn sleep(&self, expected: &Url) -> tauri::Result<bool> {
+        use strip::Caption;
+        if self.sleeping() || self.selected() || policy::pinned(self.app_handle(), self.label()) {
+            return Ok(false);
+        }
+        let view = self.view()?;
+        if view.url()? != *expected {
+            return Ok(false);
+        }
+        let Some(target) = sleep_address(expected) else {
+            return Ok(false);
+        };
+        view.close()?;
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .ok_or(tauri::Error::WebviewNotFound)?
+            .page = Page::Sleeping(target);
+        desktop::update(self, None);
+        Ok(true)
+    }
+    pub fn reparent(&self, host: &Window) -> tauri::Result<()> {
+        if !self.sleeping() {
+            self.view()?.reparent(host)?;
+        }
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .ok_or(tauri::Error::WebviewNotFound)?
+            .host = host.label().into();
+        Ok(())
+    }
+}
+
+fn sleep_address(url: &Url) -> Option<Url> {
+    if policy::files(url) {
+        return Url::parse(HOME).ok();
+    }
+    session::document(url).map(|_| url.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserve_location_in_memory_only() {
+        let url = Url::parse("https://www.figma.com/design/Key/Title?node-id=1-2#anchor").unwrap();
+        let target = sleep_address(&url).unwrap();
+        assert_eq!(target, url);
+        assert_eq!(
+            session::document(&target).unwrap(),
+            "https://www.figma.com/design/Key"
+        );
+        assert_eq!(
+            sleep_address(&Url::parse("https://figma.com/files/team/1").unwrap())
+                .unwrap()
+                .as_str(),
+            HOME
+        );
+        for s in [
+            "https://figma.com/login",
+            "https://other.test/design/Key",
+            "about:blank",
+        ] {
+            assert!(sleep_address(&Url::parse(s).unwrap()).is_none());
+        }
+    }
+}

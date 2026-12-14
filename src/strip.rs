@@ -122,7 +122,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
     let app = app.clone();
     host.on_window_event(move |event| match event {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-            if let Some(w) = app.get_webview(&group(&app, &id).active) {
+            if let Some(w) = Tab::get(&app, &group(&app, &id).active) {
                 let _ = fit(&w);
             }
         }
@@ -131,7 +131,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
             tabs::snapshot(&app);
             if app.windows().len() > 1 {
                 for key in group(&app, &id).order {
-                    if let Some(w) = app.get_webview(&key) {
+                    if let Some(w) = Tab::get(&app, &key) {
                         policy::forget(
                             &app,
                             &key,
@@ -151,6 +151,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
             if let Some(g) = model.groups.remove(&id) {
                 for key in g.order {
                     model.titles.remove(&key);
+                    Tab::forget(&app, &key);
                 }
             }
             if model.focused == id {
@@ -163,7 +164,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
 }
 pub fn active(app: &AppHandle) -> Option<Tab> {
     let label = group(app, &focused(app)).active;
-    app.get_webview(&label)
+    Tab::get(app, &label)
 }
 pub fn size(host: &tauri::Window) -> tauri::Result<LogicalSize<f64>> {
     let mut size = host.inner_size()?.to_logical::<f64>(host.scale_factor()?);
@@ -171,8 +172,9 @@ pub fn size(host: &tauri::Window) -> tauri::Result<LogicalSize<f64>> {
     Ok(size)
 }
 fn fit(w: &Tab) -> tauri::Result<()> {
-    w.set_size(size(&w.window())?)?;
-    w.set_position(LogicalPosition::new(0., HEIGHT))
+    let view = w.view()?;
+    view.set_size(size(&w.window())?)?;
+    view.set_position(LogicalPosition::new(0., HEIGHT))
 }
 pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
     let app = w.app_handle();
@@ -185,7 +187,7 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
         .register(w.label());
     desktop::update(w, None);
     if deferred {
-        w.hide()
+        Ok(())
     } else {
         select(w)
     }
@@ -193,11 +195,12 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
 pub fn select(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let host = w.window();
-    let previous = app.get_webview(&group(app, host.label()).active);
+    let previous = Tab::get(app, &group(app, host.label()).active);
+    let view = w.wake(false)?;
     fit(w)?;
-    w.show()?;
+    view.show()?;
     if let Some(old) = previous.filter(|t| t.label() != w.label()) {
-        old.hide()?;
+        old.view()?.hide()?;
     }
     {
         let state = app.state::<State>();
@@ -218,7 +221,7 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     policy::activate(w);
     w.window().set_title(&w.title()?)?;
     desktop::update(w, None);
-    w.set_focus()
+    view.set_focus()
 }
 pub fn cycle(app: &AppHandle, by: isize) -> tauri::Result<()> {
     let Some(w) = active(app) else { return Ok(()) };
@@ -229,7 +232,7 @@ pub fn cycle_from(w: &Tab, by: isize) -> tauri::Result<()> {
     let list = group(app, w.window().label()).order;
     if let Some(i) = list.iter().position(|s| s == w.label()) {
         let next = (i as isize + by).rem_euclid(list.len() as isize) as usize;
-        if let Some(target) = app.get_webview(&list[next]) {
+        if let Some(target) = Tab::get(app, &list[next]) {
             select(&target)?
         }
     }
@@ -246,7 +249,7 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
             .iter()
             .find(|id| **id == group.last_document)
             .unwrap_or(&group.order[1]);
-        if let Some(tab) = app.get_webview(id) {
+        if let Some(tab) = Tab::get(app, id) {
             return select(&tab);
         }
         return Ok(());
@@ -258,7 +261,10 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
         cycle_from(w, 1)?
     }
     let closed = policy::closed_item(w);
-    w.close()?;
+    if !w.sleeping() {
+        w.view()?.close()?;
+    }
+    Tab::forget(app, w.label());
     policy::forget(app, w.label(), closed);
     let mut model = state.lock().unwrap();
     model
@@ -286,7 +292,7 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
         return Ok(());
     }
     let dest = if let Some(label) = destination {
-        let Some(host) = app.get_webview(label).map(|tab| tab.window()) else {
+        let Some(host) = Tab::get(app, label).map(|tab| tab.window()) else {
             return Ok(());
         };
         if host.label() == source.label() {
@@ -332,7 +338,7 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     desktop::remove(&source, w.label());
     if old.active == w.label() && old.order.len() > 1 {
         let i = old.order.iter().position(|id| id == w.label()).unwrap();
-        if let Some(next) = app.get_webview(&old.order[(i + 1) % old.order.len()]) {
+        if let Some(next) = Tab::get(app, &old.order[(i + 1) % old.order.len()]) {
             select(&next)?;
         }
     }

@@ -26,19 +26,22 @@ pub fn alert(title: &str, body: &str, buttons: &[&str]) -> isize {
 pub(crate) fn renderer(w: &Tab) -> Option<i32> {
     let pid = Arc::new(AtomicI32::new(0));
     let output = pid.clone();
-    w.with_webview(move |view| {
-        // WKWebView is live for this main-thread callback. The private selector
-        // returns pid_t and may disappear on another WebKit build.
-        unsafe {
-            let web = &*view.inner().cast::<AnyObject>();
-            let available: bool = msg_send![web, respondsToSelector:sel!(_webProcessIdentifier)];
-            if available {
-                let value: i32 = msg_send![web, _webProcessIdentifier];
-                output.store(value, Ordering::Relaxed);
+    w.view()
+        .ok()?
+        .with_webview(move |view| {
+            // WKWebView is live for this main-thread callback. The private selector
+            // returns pid_t and may disappear on another WebKit build.
+            unsafe {
+                let web = &*view.inner().cast::<AnyObject>();
+                let available: bool =
+                    msg_send![web, respondsToSelector:sel!(_webProcessIdentifier)];
+                if available {
+                    let value: i32 = msg_send![web, _webProcessIdentifier];
+                    output.store(value, Ordering::Relaxed);
+                }
             }
-        }
-    })
-    .ok()?;
+        })
+        .ok()?;
     let value = pid.load(Ordering::Relaxed);
     (value > 0).then_some(value)
 }
@@ -78,7 +81,10 @@ fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool)
 
 pub fn refresh(app: &AppHandle) {
     let mut seen = HashMap::new();
-    for w in app.webviews().into_values() {
+    for w in Tab::all(app) {
+        if w.sleeping() {
+            continue;
+        }
         let (bytes, _) = reading(&w, &mut seen);
         update_label(&w, bytes);
     }
@@ -95,7 +101,7 @@ pub struct Sample {
 }
 
 pub fn sample(app: &AppHandle) -> Sample {
-    let mut windows: Vec<_> = app.webviews().into_values().collect();
+    let mut windows: Vec<_> = Tab::all(app);
     windows.sort_by_key(|w| w.label().to_string());
     let mut seen = HashMap::new();
     let mut rows = vec![];
@@ -106,11 +112,10 @@ pub fn sample(app: &AppHandle) -> Sample {
             .chars()
             .take(35)
             .collect::<String>();
-        let sleeping = app
-            .state::<crate::tabs::Pending>()
-            .lock()
-            .unwrap()
-            .contains_key(w.label());
+        if w.sleeping() {
+            rows.push(format!("Deep sleep  ·  {name}"));
+            continue;
+        }
         let (bytes, shared) = reading(&w, &mut seen);
         update_label(&w, bytes);
         let value = match bytes {
@@ -118,8 +123,7 @@ pub fn sample(app: &AppHandle) -> Sample {
             Some(_) => ram_text(bytes),
             None => "Unavailable".to_owned(),
         };
-        let status = if sleeping { "Sleeping · " } else { "" };
-        rows.push(format!("{status}{value}  ·  {name}"));
+        rows.push(format!("{value}  ·  {name}"));
     }
     Sample {
         bytes: seen.values().flatten().sum(),

@@ -14,7 +14,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ("back", "Back", "Cmd+["),
         ("forward", "Forward", "Cmd+]"),
         ("find", "Find Tab…", "Cmd+Shift+A"),
-        ("sleep-doc", "Sleep Document Tab…", "Cmd+Option+S"),
+        ("sleep-doc", "Deep Sleep Document…", "Cmd+Option+S"),
         ("reopen", "Reopen Closed Tab", "Cmd+Shift+T"),
         ("pin", "Pin or Unpin Tab", "Cmd+Shift+P"),
         ("memory", "Tab Memory", "Cmd+Shift+M"),
@@ -101,7 +101,7 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
                     .and_then(|n| n.checked_sub(1))
                 {
                     let label = strip::order(app).get(i).cloned();
-                    if let Some(t) = label.and_then(|id| app.get_webview(&id)) {
+                    if let Some(t) = label.and_then(|id| Tab::get(app, &id)) {
                         strip::select(&t)?
                     }
                 }
@@ -111,22 +111,12 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-pub type Pending = std::sync::Mutex<std::collections::HashMap<String, Url>>;
-
 // Keep background documents unloaded until their native tab is selected.
-pub fn restore(
-    app: &AppHandle,
-    first: &Tab,
-    urls: Vec<(Url, bool)>,
-    private: bool,
-) -> tauri::Result<()> {
+pub fn restore(first: &Tab, urls: Vec<(Url, bool)>, private: bool) -> tauri::Result<()> {
     for (i, (url, pinned)) in urls.into_iter().enumerate() {
-        let w = open(app, Url::parse("about:blank").unwrap(), false, private)?;
-        w.set_title(&format!("◌  Tab {}", i + 2))?;
-        app.state::<Pending>()
-            .lock()
-            .unwrap()
-            .insert(w.label().to_owned(), url);
+        let w = Tab::new(&first.window(), url, private, false);
+        strip::register(&w, true)?;
+        w.set_title(&format!("Tab {}", i + 2))?;
         if pinned {
             policy::pin(&w, true)
         }
@@ -139,7 +129,7 @@ pub fn snapshot(app: &AppHandle) {
     if !app.state::<strip::State>().lock().unwrap().persist {
         return;
     }
-    let mut windows: Vec<_> = app.webviews().into_values().collect();
+    let mut windows: Vec<_> = Tab::all(app);
     if windows.is_empty() {
         return;
     }
@@ -172,10 +162,6 @@ pub fn snapshot(app: &AppHandle) {
         } else {
             ""
         };
-        if let Some(saved) = app.state::<Pending>().lock().unwrap().get(w.label()) {
-            lines.push(format!("{prefix}{saved}"));
-            continue;
-        }
         let Ok(url) = w.url() else { return };
         if url.as_str() == "about:blank" {
             return;
@@ -206,10 +192,7 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     assert_ne!(a.window().label(), b.window().label());
     assert!(a.selected() && b.selected());
     assert_eq!(strip::order(app), [b.label()]);
-    assert_eq!(
-        app.get_webview(b.label()).unwrap().window().label(),
-        b.window().label()
-    );
+    assert_eq!(b.view()?.window().label(), b.window().label());
     strip::transfer(&b, Some(a.label()))?;
     assert_eq!(a.window().label(), b.window().label());
     assert_eq!(strip::order(app), [a.label(), b.label()]);
@@ -220,35 +203,63 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     assert!(!crate::picker::background(&b, false));
     strip::select(&a)?;
     assert_eq!(app.webviews().len(), 2);
-    restore(app, &a, vec![(Url::parse(HOME).unwrap(), true)], true)?;
-    assert_eq!(app.webviews().len(), 3);
-    assert_eq!(app.state::<Pending>().lock().unwrap().len(), 1);
-    assert_eq!(
-        app.webviews()
-            .values()
-            .filter(|w| policy::pinned(app, w.label()))
-            .count(),
-        1
-    );
-    let sleeping = app
-        .webviews()
-        .into_values()
-        .find(|w| policy::pinned(app, w.label()))
+    restore(
+        &a,
+        vec![(
+            Url::parse("https://www.figma.com/design/TestKey").unwrap(),
+            true,
+        )],
+        true,
+    )?;
+    assert_eq!(app.webviews().len(), 2);
+    assert_eq!(Tab::all(app).len(), 3);
+    let sleeping = Tab::all(app)
+        .into_iter()
+        .find(|t| policy::pinned(app, t.label()))
         .unwrap();
-    app.state::<Pending>().lock().unwrap().insert(
-        sleeping.label().to_owned(),
-        Url::parse("https://www.figma.com/design/TestKey").unwrap(),
-    );
+    assert!(sleeping.sleeping() && sleeping.view().is_err());
     let duplicate = crate::picker::existing(
         app,
         &Url::parse("https://www.figma.com/file/TestKey/name?node-id=1-1").unwrap(),
     )
     .unwrap();
     assert_eq!(duplicate.label(), sleeping.label());
-    app.state::<Pending>()
-        .lock()
-        .unwrap()
-        .insert(sleeping.label().to_owned(), Url::parse(HOME).unwrap());
     eprintln!("Native tab group, duplicate lookup, pin and deferred restore OK");
+    Ok(())
+}
+
+pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<()> {
+    let url = tab.url()?;
+    assert_eq!(url.path(), "/design/SleepFixture/Name");
+    let order = strip::order(app);
+    let view = tab.view()?.label().to_owned();
+    assert!(!visible.sleep(&visible.url()?)?);
+    policy::pin(tab, true);
+    assert!(!tab.sleep(&url)?);
+    policy::pin(tab, false);
+    assert!(!tab.sleep(&Url::parse(HOME).unwrap())?);
+    let name = tab.title()?;
+    let old_pid = crate::memory::renderer(tab);
+    assert!(tab.sleep(&url)?);
+    if let Some(pid) = old_pid {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            eprintln!(
+                "Previous renderer still measurable after deep sleep: {}",
+                crate::memory::usage(pid).is_some()
+            );
+        });
+    }
+    assert_eq!(order, strip::order(app));
+    assert_eq!(name, tab.title()?);
+    assert_eq!(tab.url()?, url);
+    assert_eq!(
+        crate::picker::existing(app, &url).unwrap().label(),
+        tab.label()
+    );
+    assert!(app.get_webview(&view).is_none());
+    assert!(tab.view().is_err());
+    assert_eq!(app.webviews().len(), 1);
+    eprintln!("Deep sleep released the view, preserving the link, order and title");
     Ok(())
 }

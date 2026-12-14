@@ -21,7 +21,8 @@ mod tabs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager};
 mod strip;
-type Tab = tauri::Webview;
+mod tab;
+use tab::Tab;
 
 fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<Tab> {
     if let Some(existing) = picker::existing(app, &url) {
@@ -36,7 +37,7 @@ fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<
 
 fn show_home(host: &tauri::Window, private: bool) -> tauri::Result<Tab> {
     let label = format!("home-{}", host.label());
-    if let Some(tab) = host.app_handle().get_webview(&label) {
+    if let Some(tab) = Tab::get(host.app_handle(), &label) {
         strip::select(&tab)?;
         return Ok(tab);
     }
@@ -50,21 +51,32 @@ fn build_tab(
     private: bool,
     home: bool,
 ) -> tauri::Result<Tab> {
-    let app = host.app_handle();
+    let tab = Tab::new(host, url, private, home);
+    if let Err(e) = tab.wake(probe) {
+        Tab::forget(host.app_handle(), tab.label());
+        return Err(e);
+    }
+    strip::register(&tab, false)?;
+    Ok(tab)
+}
+
+fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result<tauri::Webview> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let label = if home {
-        format!("home-{}", host.label())
-    } else {
-        format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed))
-    };
-    let handle = app.clone();
-    let source = label.clone();
-    let deferred = url.as_str() == "about:blank";
+    let label = format!("view-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let host = tab.window();
+    let handle = tab.app_handle().clone();
+    let home = strip::is_home(tab.label());
+    let source = tab.label().to_owned();
+    let title_target = source.clone();
+    let source_view = label.clone();
     let open_document = move |url: Url| {
         let app = handle.clone();
         let from = source.clone();
+        let sender = source_view.clone();
         let _ = handle.run_on_main_thread(move || {
-            let Some(origin) = app.get_webview(&from) else {
+            let Some(origin) =
+                Tab::get(&app, &from).filter(|t| t.view().is_ok_and(|v| v.label() == sender))
+            else {
                 return;
             };
             if let Some(existing) = picker::existing(&app, &url) {
@@ -84,7 +96,7 @@ fn build_tab(
             }
         "#)
         .incognito(private)
-        .focused(!deferred)
+        .focused(true)
         .on_navigation(move |url| {
             if home && session::document(url).is_some() {
                 navigate(url.clone());
@@ -107,10 +119,15 @@ fn build_tab(
             }
         })
         .on_document_title_changed(move |win, title| {
+            // A title notification queued by a released view must not recreate its cell.
+            let Some(tab) = Tab::get(win.app_handle(), &title_target) else { return };
+            if !tab.view().is_ok_and(|v| v.label() == win.label()) {
+                return;
+            }
             if !title.starts_with("canvas-probe-") {
                 let name: String = title.chars().filter(|c| !c.is_control()).take(90).collect();
                 policy::title(
-                    &win,
+                    &tab,
                     if name.trim().is_empty() {
                         "figma-plus"
                     } else {
@@ -134,13 +151,11 @@ fn build_tab(
                 }
             }
         });
-    let w = host.add_child(
+    host.add_child(
         builder,
         tauri::LogicalPosition::new(0., strip::HEIGHT),
-        strip::size(host)?,
-    )?;
-    strip::register(&w, deferred)?;
-    Ok(w)
+        strip::size(&host)?,
+    )
 }
 
 fn main() {
@@ -168,7 +183,7 @@ fn main() {
     let mut ready = false;
     tauri::Builder::default()
         .manage(strip::State::default())
-        .manage(tabs::Pending::default())
+        .manage(tab::Registry::default())
         .manage(policy::State::default())
         .menu(tabs::menu)
         .on_menu_event(|app, event| {
@@ -187,10 +202,13 @@ fn main() {
             if smoke {
                 picker::smoke();
                 tabs::smoke(&handle)?;
-                let home_window = handle
-                    .webviews()
-                    .into_values()
+                let home_window = Tab::all(&handle)
+                    .into_iter()
                     .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
+                    .unwrap();
+                let background = Tab::all(&handle)
+                    .into_iter()
+                    .find(|t| picker::background(t, false) && !t.sleeping())
                     .unwrap();
                 std::thread::spawn(move || {
                     let (check, result) = std::sync::mpsc::channel();
@@ -199,6 +217,7 @@ fn main() {
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
                         let visible = home_window.clone();
+                        let inactive = background.clone();
                         handle
                             .run_on_main_thread(move || {
                                 // Check in the same event turn, before an outside click
@@ -206,21 +225,28 @@ fn main() {
                                 if step == 0 {
                                     desktop::overview(&visible).unwrap();
                                     desktop::smoke(&visible).unwrap();
+                                    // Give the private, signed-out fixture a document route.
+                                    // replaceState makes no server request.
+                                    inactive.view().unwrap().eval("history.replaceState(null,'','/design/SleepFixture/Name?node-id=1-2')").unwrap();
                                 }
                                 if step == 1 {
-                                    let waiting = app
-                                        .webviews()
-                                        .into_values()
+                                    let waiting = Tab::all(&app)
+                                        .into_iter()
                                         .find(|w| policy::pinned(&app, w.label()))
                                         .unwrap();
                                     strip::close(&waiting).unwrap();
+                                    tabs::smoke_sleep(&app, &inactive, &visible).unwrap();
                                 } else if step == 2 {
+                                    assert_eq!(app.webviews().len(), 1);
+                                    assert!(inactive.sleeping());
+                                    let before = strip::order(&app);
+                                    tabs::action(&app, "tab-2").unwrap();
+                                    assert!(strip::Caption::selected(&inactive));
+                                    assert_eq!(before, strip::order(&app));
                                     assert_eq!(app.webviews().len(), 2);
-                                    assert!(app
-                                        .state::<tabs::Pending>()
-                                        .lock()
-                                        .unwrap()
-                                        .is_empty());
+                                    strip::select(&visible).unwrap();
+                                    eprintln!("Deep sleep and keyboard wake OK");
+                                    assert!(!Tab::all(&app).iter().any(Tab::sleeping));
                                     assert!(app
                                         .state::<policy::State>()
                                         .lock()
@@ -243,6 +269,8 @@ fn main() {
                                     assert!(strip::is_home(again.label()));
                                     assert!(again.url().is_ok_and(|url| allowed(&url)));
                                     again
+                                        .view()
+                                        .unwrap()
                                         .navigate(
                                             Url::parse("https://www.figma.com/design/TestKey")
                                                 .unwrap(),
@@ -254,6 +282,8 @@ fn main() {
                                     assert!(!strip::is_home(current.label()));
                                     assert_ne!(current.label(), visible.label());
                                     current
+                                        .view()
+                                        .unwrap()
                                         .eval_with_callback(
                                             "sessionStorage.getItem('skipDesktopRedirect') === '1'",
                                             move |value| {
@@ -317,7 +347,7 @@ fn main() {
             if pinned {
                 policy::pin(&first, true)
             }
-            tabs::restore(&handle, &first, urls, false)?;
+            tabs::restore(&first, urls, false)?;
             if !probe {
                 let mut tick = 0;
                 std::thread::spawn(move || loop {

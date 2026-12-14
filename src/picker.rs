@@ -1,5 +1,5 @@
 use crate::strip::{self, Caption};
-use crate::{policy, session, tabs, AppHandle, Manager, Tab, Url};
+use crate::{policy, session, AppHandle, Tab, Url};
 use std::ffi::{c_char, CString};
 extern "C" {
     fn fp_find(titles: *const *const c_char, count: usize, test: i32) -> isize;
@@ -12,14 +12,7 @@ pub fn background(w: &Tab, switch: bool) -> bool {
     !w.selected()
 }
 pub fn address(w: &Tab) -> Option<Url> {
-    let saved = w
-        .app_handle()
-        .state::<tabs::Pending>()
-        .lock()
-        .unwrap()
-        .get(w.label())
-        .cloned();
-    saved.or_else(|| w.url().ok())
+    w.url().ok()
 }
 
 pub fn symbol(w: &Tab) -> &'static str {
@@ -55,14 +48,14 @@ fn pick(names: &[String], test: bool) -> Option<usize> {
 }
 
 pub fn find(app: &AppHandle) -> tauri::Result<()> {
-    let mut windows: Vec<_> = app.webviews().into_values().collect();
+    let mut windows: Vec<_> = Tab::all(app);
     windows.sort_by_key(|w| (!policy::pinned(app, w.label()), w.label().to_owned()));
     let names: Vec<_> = windows
         .iter()
         .map(|w| format!("{}  {}", symbol(w), w.title().unwrap_or_default()))
         .collect();
     if let Some(i) = pick(&names, false) {
-        if let Some(w) = app.get_webview(windows[i].label()) {
+        if let Some(w) = Tab::get(app, windows[i].label()) {
             strip::select(&w)?;
         }
     }
@@ -71,8 +64,8 @@ pub fn find(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn existing(app: &AppHandle, url: &Url) -> Option<Tab> {
     let key = session::identity(url)?;
-    app.webviews()
-        .into_values()
+    Tab::all(app)
+        .into_iter()
         // WKWebView can report the provisional destination while Home is
         // deciding whether to allow a navigation. Home is never an editor.
         .filter(|w| !strip::is_home(w.label()))

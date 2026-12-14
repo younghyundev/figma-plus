@@ -32,7 +32,8 @@ extern "C" {
 
 pub fn history(w: &Tab, forward: bool) -> tauri::Result<()> {
     // The callback borrows the live WKWebView only on the main thread.
-    w.with_webview(move |web| unsafe { fp_history(web.inner().cast(), forward.into()) })
+    w.view()?
+        .with_webview(move |web| unsafe { fp_history(web.inner().cast(), forward.into()) })
 }
 
 pub fn install(w: &tauri::Window) -> tauri::Result<()> {
@@ -51,7 +52,7 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     // Commands and labels originate from native buttons, never from page content.
     let source = unsafe { CStr::from_ptr(source) }.to_string_lossy();
     let command = unsafe { CStr::from_ptr(command) }.to_string_lossy();
-    if let Some(w) = app.get_webview(&source).or_else(|| strip::active(app)) {
+    if let Some(w) = Tab::get(app, &source).or_else(|| strip::active(app)) {
         if action(&w, &command).is_err() {
             objc2_app_kit::NSBeep()
         }
@@ -65,27 +66,27 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             strip::reorder(w, id, index);
         }
     } else if let Some(label) = cmd.strip_prefix("detach/") {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             strip::transfer(&target, None)?;
         }
     } else if let Some((label, dest)) = cmd.strip_prefix("join/").and_then(|s| s.split_once('/')) {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             strip::transfer(&target, Some(dest))?;
         }
     } else if let Some(label) = cmd.strip_prefix("close/") {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             strip::close(&target)?;
         }
     } else if let Some(label) = cmd.strip_prefix("sleep/") {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             policy::sleep_document(&target);
         }
     } else if let Some(label) = cmd.strip_prefix("pin/") {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             policy::pin(&target, !policy::pinned(app, label));
         }
     } else if let Some(label) = cmd.strip_prefix("switch/") {
-        if let Some(target) = app.get_webview(label) {
+        if let Some(target) = Tab::get(app, label) {
             strip::select(&target)?;
         }
     } else if let Some(label) = cmd.strip_prefix("recent/") {
@@ -137,7 +138,7 @@ pub fn overview(w: &Tab) -> tauri::Result<()> {
         return Ok(());
     }
     let app = w.app_handle();
-    let mut windows: Vec<_> = app.webviews().into_values().collect();
+    let mut windows: Vec<_> = Tab::all(app);
     windows.sort_by_key(|t| t.label().to_owned());
     let mut pins = Vec::new();
     let mut others = Vec::new();
@@ -183,6 +184,7 @@ pub fn update(w: &Tab, ram: Option<&str>) {
     let id = CString::new(w.label()).unwrap();
     let title = CString::new(w.title().unwrap_or_default().replace('\0', "")).unwrap();
     let icon = CString::new(picker::symbol(w)).unwrap();
+    let ram = if w.sleeping() { Some("◌") } else { ram };
     let ram = ram.map(|s| CString::new(s).unwrap());
     unsafe {
         fp_update(
@@ -204,7 +206,7 @@ pub fn remove(window: &tauri::Window, label: &str) {
 pub fn check_strip(app: &AppHandle, measured: usize) {
     let raw = app.get_window("workspace").unwrap().ns_window().unwrap();
     assert_ne!(
-        unsafe { fp_check_strip(raw, app.webviews().len(), measured) },
+        unsafe { fp_check_strip(raw, Tab::all(app).len(), measured) },
         0
     );
 }

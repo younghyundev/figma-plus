@@ -51,15 +51,19 @@ Search matches visible titles in the current session. Restored placeholders have
 
 **Tabs → Toggle Menu Bar RAM** shows the measured WebContent total in the macOS menu bar. This setting persists. The sum includes shared processes once and excludes unavailable readings.
 
-**Tabs → Sleep Document Tab** also works by right-clicking the RAM label. Confirm that Figma has synced first. The app cannot verify sync. The command requires another tab in the same window and switches to it. Choose immediate sleep or a one-time 15-minute timer. Returning to the document, pinning it or changing its URL cancels the timer. The RAM menu on a scheduled tab cancels the timer. Timers do not persist. Sleeping unloads the page and selecting it again reloads the canonical file URL. Unsynced edits, selection, zoom and undo state may be lost.
+Choose **Tabs → Deep Sleep Document…** (⌘⌥S) or right-click a document tab and choose **Deep Sleep…**. Keep another tab open in the same window. Confirm that Figma has synced your edits before continuing. The app cannot verify sync. Deep sleep closes the webview, so you may lose unsynced edits, selection, zoom and undo history.
+
+Choose immediate sleep or a one-time 15-minute timer. Returning to the document or pinning it cancels the timer. The app checks the URL before sleeping. To cancel manually, right-click the tab and choose **Cancel Sleep Timer**. Timers expire when you quit.
+
+A sleeping tab keeps its title and position and shows ◌ in place of RAM usage. Select it or choose **Wake Tab** to reload the document link. The full link stays in memory for this session only. After a restart, the app restores the canonical file URL and creates the webview when you select the tab.
 
 In **Tabs → Memory Limit**, choose Off (default), 2, 4 or 8 GiB. The app checks hidden, unpinned Files pages every 30 seconds when enabled. They sleep after 15 minutes of inactivity, or after one minute if the measured total exceeds the limit. The limit is advisory. The app never unloads a design editor to meet it. The setting is stored in budget.txt beside the tab snapshot.
 
-**Tabs → Sleep Inactive Files Tabs** immediately navigates eligible pages to a blank page, even with automatic sleep off. Selecting a sleeping tab returns to Files home. Folder selection, search filters and in-progress Files page actions may be lost. Pin tabs during imports. WebKit may retain memory after navigation.
+**Tabs → Sleep Inactive Files Tabs** closes the webviews of hidden, unpinned Files pages even when automatic sleep is off. Waking a Files tab returns you to Files home. You may lose folder selection, filters and work in progress. Pin tabs during imports.
 
-**Tabs → Tab Memory** reads the main WebContent process footprint for each tab, including any measurable sleeping processes. Shared processes count once. The measurement excludes the app host, GPU, network services and any unavailable processes. It uses a private WKWebView selector guarded by a runtime availability check. This may stop working on other macOS versions and is unsuitable for App Store distribution. No diagnostics are sent to a server.
+**Tabs → Tab Memory** shows the main WebContent process footprint for each loaded tab. Sleeping tabs have no webview. Shared processes count once. The total excludes the host app, GPU, network services and unavailable readings. The app checks for a private WKWebView selector before using it. This selector may stop working on other macOS versions and is unsuitable for App Store distribution. The app sends no diagnostics to a server.
 
-For a repeatable check, run the smoke test below. It uses temporary sessions, opens two Files pages plus a deferred tab, samples process memory three times and checks close history. It does not measure authenticated editor performance. For comparative tests use identical documents, tab counts, zoom and idle intervals and compare whole-app footprints separately.
+The smoke test uses a temporary session to check deep sleep, tab order, keyboard wake, deferred restore and close history. It samples WebContent memory without opening your documents. To compare editor performance, use the same documents, tab count, zoom and idle time in both apps. Measure whole-app performance separately for each app.
 
 ## Compatibility check
 
