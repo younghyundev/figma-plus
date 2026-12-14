@@ -388,6 +388,10 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start figma-plus")
         .run(move |app, event| {
+            if smoke && matches!(event,tauri::RunEvent::Ready) {
+                assert!(desktop::install_link_menu());
+                eprintln!("Figma handler menu installed without changing defaults");
+            }
             if probe || smoke || bench {
                 return;
             }
@@ -395,6 +399,7 @@ fn main() {
                 tauri::RunEvent::Ready => {
                     ready = true;
                     desktop::install_service();
+                    if !desktop::install_link_menu() { eprintln!("Could not install Figma links menu"); }
                 }
                 tauri::RunEvent::Opened { urls } => incoming.extend(urls),
                 tauri::RunEvent::ExitRequested { .. } => tabs::snapshot(app),
@@ -402,7 +407,7 @@ fn main() {
             }
             if ready {
                 for url in incoming.drain(..) {
-                    if !links::receive(app, url.as_str()) {
+                    if !links::incoming(app, &url) {
                         objc2_app_kit::NSBeep();
                     }
                 }

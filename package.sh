@@ -28,6 +28,11 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleURLName</key><string>dev.younghyun.canvaspreview.link</string>
 <key>CFBundleURLSchemes</key><array><string>figma-plus</string></array>
 <key>CFBundleTypeRole</key><string>Viewer</string>
+</dict><dict>
+<key>CFBundleURLName</key><string>dev.younghyun.canvaspreview.figma</string>
+<key>CFBundleURLSchemes</key><array><string>figma</string></array>
+<key>CFBundleTypeRole</key><string>Viewer</string>
+<key>LSHandlerRank</key><string>Alternate</string>
 </dict></array>
 <key>NSServices</key>
 <array><dict>

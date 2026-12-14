@@ -7,6 +7,8 @@ use std::{
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 extern "C" {
+    fn fp_link_menu() -> i32;
+    fn fp_forward_to_figma(url: *const c_char) -> i32;
     fn fp_install_service(open: extern "C" fn(*const c_char) -> i32);
     fn fp_install(
         window: *mut c_void,
@@ -226,4 +228,17 @@ pub fn install_service() {
         crate::links::receive(app, input).into()
     }
     unsafe { fp_install_service(receive) }
+}
+
+pub fn install_link_menu() -> bool {
+    // On the main thread after Tauri has created the application menu.
+    unsafe { fp_link_menu() != 0 }
+}
+
+pub fn forward_to_figma(url: &crate::Url) -> bool {
+    let Ok(text) = CString::new(url.as_str()) else {
+        return false;
+    };
+    // AppKit copies the URL before scheduling its asynchronous open.
+    unsafe { fp_forward_to_figma(text.as_ptr()) != 0 }
 }
