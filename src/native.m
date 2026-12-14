@@ -1,4 +1,11 @@
 #import <AppKit/AppKit.h>
+#import <mach/mach_time.h>
+
+double fp_ns_per_tick(void) {
+    mach_timebase_info_data_t scale;
+    if (mach_timebase_info(&scale) != KERN_SUCCESS || !scale.denom) return 0;
+    return (double)scale.numer / scale.denom;
+}
 
 // The picker retains only the current list of display names. Its result is an
 // index into the Rust caller's snapshot, never a URL supplied by web content.

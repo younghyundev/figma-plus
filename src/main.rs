@@ -10,6 +10,7 @@ fn allowed(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+mod bench;
 mod desktop;
 mod links;
 mod memory;
@@ -145,10 +146,12 @@ fn build_tab(
 fn main() {
     let mut probe = false;
     let mut smoke = false;
+    let mut bench = false;
     let mut explicit = None;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--probe" => probe = true,
+            "--bench-tabs" => bench = true,
             "--smoke-test" => smoke = true,
             s if s.starts_with("-psn_") => (),
             _ => match Url::parse(&arg) {
@@ -176,6 +179,10 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             strip::create(&handle)?;
+            if bench {
+                bench::start(handle);
+                return Ok(());
+            }
             handle.state::<strip::State>().lock().unwrap().persist = !smoke && !probe;
             if smoke {
                 picker::smoke();
@@ -339,7 +346,7 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to start figma-plus")
         .run(move |app, event| {
-            if probe || smoke {
+            if probe || smoke || bench {
                 return;
             }
             match event {

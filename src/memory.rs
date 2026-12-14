@@ -23,7 +23,7 @@ pub fn alert(title: &str, body: &str, buttons: &[&str]) -> isize {
 }
 
 // Best effort on macOS. Never infer ownership from PID proximity.
-fn renderer(w: &Tab) -> Option<i32> {
+pub(crate) fn renderer(w: &Tab) -> Option<i32> {
     let pid = Arc::new(AtomicI32::new(0));
     let output = pid.clone();
     w.with_webview(move |view| {
@@ -44,13 +44,16 @@ fn renderer(w: &Tab) -> Option<i32> {
 }
 
 fn footprint(pid: i32) -> Option<u64> {
+    usage(pid).map(|info| info.ri_phys_footprint)
+}
+pub(crate) fn usage(pid: i32) -> Option<libc::rusage_info_v2> {
     let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
     // RUSAGE_INFO_V2 fills exactly rusage_info_v2 on success.
     unsafe {
         if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) != 0 {
             return None;
         }
-        Some(info.assume_init().ri_phys_footprint)
+        Some(info.assume_init())
     }
 }
 
