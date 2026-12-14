@@ -48,7 +48,7 @@ pub fn title(w: &WebviewWindow, name: &str) {
         .lock()
         .unwrap()
         .contains_key(w.label());
-    if pending && (name == "about:blank" || name == "Canvas Preview") {
+    if pending && (name == "about:blank" || name == "figma-plus") {
         return;
     }
     let name = name.trim_start_matches("★ ");

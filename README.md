@@ -1,4 +1,4 @@
-# Canvas Preview
+# figma-plus
 
 Unofficial macOS prototype for checking the Figma web editor in Tauri 2 and WKWebView. The system supplies WebKit. No Electron runtime, Figma assets, account data or editor code are bundled.
 
@@ -10,7 +10,7 @@ Install Xcode Command Line Tools and a current Rust toolchain with Cargo. Run th
 cargo run --release --locked
 cargo run --release --locked -- 'https://www.figma.com/files/'
 sh package.sh
-open 'target/release/Canvas Preview.app'
+open 'target/release/figma-plus.app'
 ```
 
 The optional argument accepts a Figma HTTPS link, including a design file. The script creates an ad hoc signed app for local testing only. It is not notarized.
@@ -61,5 +61,5 @@ cargo fmt --check
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked
 sh package.sh
-target/release/figma-webview --smoke-test
+target/release/figma-plus --smoke-test
 ```

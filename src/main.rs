@@ -30,8 +30,8 @@ fn open(
     let source = label.clone();
     let deferred = url.as_str() == "about:blank";
     let w = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title("Canvas Preview")
-        .tabbing_identifier("CanvasPreview")
+        .title("figma-plus")
+        .tabbing_identifier("figma-plus")
         .visible(parent.is_none())
         .incognito(private)
         .inner_size(1280., 840.)
@@ -65,7 +65,7 @@ fn open(
                 policy::title(
                     &win,
                     if name.trim().is_empty() {
-                        "Canvas Preview"
+                        "figma-plus"
                     } else {
                         &name
                     },
@@ -216,7 +216,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("failed to start Canvas Preview")
+        .expect("failed to start figma-plus")
         .run(move |app, event| {
             if !probe && !smoke && matches!(event, tauri::RunEvent::ExitRequested { .. }) {
                 tabs::snapshot(app)

@@ -1,5 +1,5 @@
 [package]
-name = "figma-webview"
+name = "figma-plus"
 version = "0.3.0"
 edition = "2021"
 

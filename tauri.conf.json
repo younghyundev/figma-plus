@@ -1,5 +1,5 @@
 {
-  "productName": "Canvas Preview",
+  "productName": "figma-plus",
   "identifier": "dev.younghyun.canvaspreview",
   "build": { "frontendDist": "assets" },
   "app": { "windows": [], "security": { "capabilities": [] } },

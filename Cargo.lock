@@ -724,7 +724,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "figma-webview"
+name = "figma-plus"
 version = "0.3.0"
 dependencies = [
  "libc",
