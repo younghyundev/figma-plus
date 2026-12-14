@@ -26,7 +26,14 @@ pub fn document(url: &Url) -> Option<String> {
     Some(format!("https://www.figma.com/{kind}/{key}"))
 }
 
+// Legacy /file links share an editor with /design, but a presentation
+// and its source design must be able to coexist.
+pub fn identity(url: &Url) -> Option<String> {
+    document(url).map(|s| s.replacen("/file/", "/design/", 1))
+}
+
 pub fn parse(data: &str) -> Vec<(Url, bool)> {
+    let mut seen = std::collections::HashSet::new();
     data.lines()
         .filter_map(|line| {
             let pinned = line.starts_with("* ");
@@ -37,6 +44,10 @@ pub fn parse(data: &str) -> Vec<(Url, bool)> {
             } else {
                 None
             }
+        })
+        .filter(|(url, _)| match identity(url) {
+            Some(id) => seen.insert(id),
+            None => true,
         })
         .take(LIMIT)
         .collect()
@@ -61,6 +72,17 @@ pub fn save(path: &Path, contents: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identity_ignores_node_and_title_but_preserves_presentation() {
+        let url = |path: &str| Url::parse(&format!("https://www.figma.com/{path}")).unwrap();
+        let key = identity(&url("design/Key/name?node-id=1-2"));
+        assert_eq!(key, identity(&url("file/Key")));
+        assert_ne!(key, identity(&url("proto/Key")));
+        assert_ne!(key, identity(&url("design/key")));
+        assert_eq!(identity(&url("files/")), None);
+        let list = format!("{}\n{}\n{HOME}\n{HOME}", url("file/Key"), url("design/Key"));
+        assert_eq!(parse(&list).len(), 3);
+    }
     #[test]
     fn strips_titles_queries_and_fragments() {
         assert_eq!(

@@ -1,4 +1,4 @@
-use crate::{allowed, memory, session, tabs, Url, HOME};
+use crate::{allowed, memory, picker, session, tabs, Url, HOME};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
@@ -10,6 +10,8 @@ pub type State = Mutex<Policy>;
 #[derive(Default)]
 pub struct Policy {
     pinned: HashSet<String>,
+    pub status: bool,
+    timers: HashMap<String, (Url, Instant)>,
     pub budget: u64,
     idle: HashMap<String, Instant>,
     closed: VecDeque<Url>,
@@ -33,6 +35,7 @@ pub fn pin(w: &WebviewWindow, yes: bool) {
     let state = app.state::<State>();
     let mut p = state.lock().unwrap();
     if yes {
+        p.timers.remove(w.label());
         p.pinned.insert(w.label().into());
     } else {
         p.pinned.remove(w.label());
@@ -90,9 +93,11 @@ pub fn watch(w: &WebviewWindow) {
                 let mut p = state.lock().unwrap();
                 p.idle.remove(&id);
                 p.pinned.remove(&id);
+                p.timers.remove(&id);
             }
             WindowEvent::Focused(true) => {
                 state.lock().unwrap().idle.remove(&id);
+                state.lock().unwrap().timers.remove(&id);
                 if let Some(tab) = app.get_webview_window(&id) {
                     if tabs::native(&tab).is_ok_and(|n| n.isKeyWindow()) {
                         let target = app.state::<tabs::Pending>().lock().unwrap().remove(&id);
@@ -164,6 +169,164 @@ pub fn action(app: &AppHandle, current: Option<WebviewWindow>, id: &str) -> taur
     Ok(())
 }
 
+pub fn toggle_status(app: &AppHandle) {
+    let state = app.state::<State>();
+    let mut p = state.lock().unwrap();
+    p.status = !p.status;
+    let enabled = p.status;
+    drop(p);
+    if enabled {
+        memory::refresh(app)
+    } else {
+        picker::status(None)
+    }
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let file = dir.join("menu-ram");
+        if enabled {
+            let _ = session::save(&file, "on");
+        } else if file.exists() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+pub fn scheduled(w: &WebviewWindow) -> bool {
+    w.app_handle()
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .timers
+        .contains_key(w.label())
+}
+
+fn unload(w: &WebviewWindow, expected: &Url) {
+    let app = w.app_handle();
+    if !picker::background(w, false)
+        || pinned(app, w.label())
+        || w.url().ok().as_ref() != Some(expected)
+    {
+        return;
+    }
+    let Some(saved) = session::document(expected).and_then(|s| Url::parse(&s).ok()) else {
+        return;
+    };
+    let name = w.title().unwrap_or_default();
+    if w.navigate(Url::parse("about:blank").unwrap()).is_ok() {
+        app.state::<tabs::Pending>()
+            .lock()
+            .unwrap()
+            .insert(w.label().to_owned(), saved);
+        let _ = w.set_title(&format!("◌  {name}"));
+        picker::decorate(w);
+    }
+}
+
+// A one-shot timer is armed only after explicit sync confirmation. Never
+// infer saving from network idleness or the absence of an error banner.
+pub fn sleep_document(w: &WebviewWindow) {
+    let app = w.app_handle();
+    if app
+        .state::<tabs::Pending>()
+        .lock()
+        .unwrap()
+        .contains_key(w.label())
+    {
+        if let Ok(n) = tabs::native(w) {
+            n.makeKeyAndOrderFront(None)
+        }
+        return;
+    }
+    if app
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .timers
+        .remove(w.label())
+        .is_some()
+    {
+        picker::decorate(w);
+        return;
+    }
+    let Ok(url) = w.url() else { return };
+    if pinned(app, w.label()) || session::document(&url).is_none() {
+        memory::alert(
+            "Choose an unpinned document",
+            "Files pages have a separate sleep command.",
+            &["OK"],
+        );
+        return;
+    }
+    let choice = memory::alert(
+        "Has this document finished syncing?",
+        concat!(
+            "Check Figma before continuing. Unsynced changes, selection and zoom may be lost. ",
+            "This switches to another tab. Returning to this tab cancels the timer."
+        ),
+        &["Cancel", "Synced — Sleep Now", "Synced — Sleep in 15 min"],
+    );
+    if !matches!(choice, 1 | 2) || w.url().ok().as_ref() != Some(&url) || pinned(app, w.label()) {
+        return;
+    }
+    if !picker::background(w, true) {
+        memory::alert(
+            "Open a second tab first",
+            "Keep another tab in the same window to switch to.",
+            &["OK"],
+        );
+        return;
+    }
+    if choice == 1 {
+        unload(w, &url)
+    } else {
+        app.state::<State>()
+            .lock()
+            .unwrap()
+            .timers
+            .insert(w.label().to_owned(), (url, Instant::now()));
+        picker::decorate(w);
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum TimerAction {
+    Cancel,
+    Wait,
+    Sleep,
+}
+
+fn timer_action(seconds: u64, background: bool, pinned: bool, unchanged: bool) -> TimerAction {
+    if !background || pinned || !unchanged {
+        TimerAction::Cancel
+    } else if seconds < 900 {
+        TimerAction::Wait
+    } else {
+        TimerAction::Sleep
+    }
+}
+
+pub fn run_scheduled(app: &AppHandle) {
+    let state = app.state::<State>();
+    let timers = state.lock().unwrap().timers.clone();
+    for (id, (url, start)) in timers {
+        let Some(w) = app.get_webview_window(&id) else {
+            continue;
+        };
+        let action = timer_action(
+            start.elapsed().as_secs(),
+            picker::background(&w, false),
+            pinned(app, &id),
+            w.url().ok().as_ref() == Some(&url),
+        );
+        if action == TimerAction::Wait {
+            continue;
+        }
+        let removed = state.lock().unwrap().timers.remove(&id);
+        if action == TimerAction::Sleep && removed.is_some() {
+            unload(&w, &url)
+        }
+    }
+}
+
 fn eligible(seconds: u64, manual: bool, pressure: bool) -> bool {
     manual || seconds >= if pressure { 60 } else { 900 }
 }
@@ -227,7 +390,17 @@ pub fn sweep(app: &AppHandle, manual: bool) {
 mod tests {
     use super::*;
     #[test]
-    fn sleep_is_limited_to_files() {
+    fn scheduled_sleep_requires_unchanged_inactive_document() {
+        assert_eq!(timer_action(899, true, false, true), TimerAction::Wait);
+        assert_eq!(timer_action(900, true, false, true), TimerAction::Sleep);
+        for age in [10, 901] {
+            assert_eq!(timer_action(age, false, false, true), TimerAction::Cancel);
+            assert_eq!(timer_action(age, true, true, true), TimerAction::Cancel);
+            assert_eq!(timer_action(age, true, false, false), TimerAction::Cancel);
+        }
+    }
+    #[test]
+    fn budget_sleep_is_limited_to_files() {
         for s in [
             "https://www.figma.com/design/key",
             "https://www.figma.com/files-other",

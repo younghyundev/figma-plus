@@ -95,6 +95,11 @@ pub fn refresh(app: &AppHandle) {
     for w in app.webview_windows().into_values() {
         let (bytes, _) = reading(&w, &mut seen);
         update_label(&w, bytes);
+        crate::picker::decorate(&w);
+    }
+    if app.state::<crate::policy::State>().lock().unwrap().status {
+        let total = seen.values().flatten().copied().reduce(|a, b| a + b);
+        crate::picker::status(Some(&ram_text(total)));
     }
 }
 

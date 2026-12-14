@@ -9,6 +9,8 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let tabs = Submenu::new(app, "Tabs", true)?;
     for (id, text, key) in [
+        ("find", "Find Tab…", "Cmd+Shift+A"),
+        ("sleep-doc", "Sleep Document Tab…", "Cmd+Option+S"),
         ("reopen", "Reopen Closed Tab", "Cmd+Shift+T"),
         ("pin", "Pin or Unpin Tab", "Cmd+Shift+P"),
         ("memory", "Tab Memory", "Cmd+Shift+M"),
@@ -20,6 +22,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         tabs.append(&MenuItem::with_id(app, id, text, true, Some(key))?)?;
     }
     for (id, title) in [
+        ("status", "Toggle Menu Bar RAM"),
         ("budget", "Memory Limit…"),
         ("sleep", "Sleep Inactive Files Tabs"),
     ] {
@@ -55,7 +58,20 @@ fn focused(app: &AppHandle) -> Option<WebviewWindow> {
         .find(|w| w.is_focused().unwrap_or(false))
 }
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    if id == "find" {
+        return crate::picker::find(app);
+    }
     let current = focused(app);
+    if id == "sleep-doc" {
+        if let Some(w) = current {
+            policy::sleep_document(&w)
+        }
+        return Ok(());
+    }
+    if id == "status" {
+        policy::toggle_status(app);
+        return Ok(());
+    }
     if matches!(id, "reopen" | "pin" | "memory" | "budget" | "sleep") {
         return policy::action(app, current, id);
     }
@@ -183,6 +199,9 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     let b = open(app, Url::parse(HOME).unwrap(), Some(a.clone()), false, true)?;
     assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 2);
     native(&a)?.makeKeyAndOrderFront(None);
+    assert!(crate::picker::background(&a, true));
+    assert!(!crate::picker::background(&b, false));
+    native(&a)?.makeKeyAndOrderFront(None);
     assert_eq!(native(&b)?.tabbedWindows().unwrap().count(), 2);
     restore(app, &a, vec![(Url::parse(HOME).unwrap(), true)], true)?;
     assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 3);
@@ -194,6 +213,25 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
             .count(),
         1
     );
-    eprintln!("Native tab group, pin and deferred restore OK");
+    let sleeping = app
+        .webview_windows()
+        .into_values()
+        .find(|w| policy::pinned(app, w.label()))
+        .unwrap();
+    app.state::<Pending>().lock().unwrap().insert(
+        sleeping.label().to_owned(),
+        Url::parse("https://www.figma.com/design/TestKey").unwrap(),
+    );
+    let duplicate = crate::picker::existing(
+        app,
+        &Url::parse("https://www.figma.com/file/TestKey/name?node-id=1-1").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(duplicate.label(), sleeping.label());
+    app.state::<Pending>()
+        .lock()
+        .unwrap()
+        .insert(sleeping.label().to_owned(), Url::parse(HOME).unwrap());
+    eprintln!("Native tab group, duplicate lookup, pin and deferred restore OK");
     Ok(())
 }

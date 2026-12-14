@@ -11,6 +11,7 @@ fn allowed(url: &Url) -> bool {
 }
 
 mod memory;
+mod picker;
 mod policy;
 mod session;
 mod tabs;
@@ -24,6 +25,10 @@ fn open(
     probe: bool,
     private: bool,
 ) -> tauri::Result<WebviewWindow> {
+    if let Some(existing) = picker::existing(app, &url) {
+        tabs::native(&existing)?.makeKeyAndOrderFront(None);
+        return Ok(existing);
+    }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let label = format!("tab-{:08}", NEXT.fetch_add(1, Ordering::Relaxed));
     let handle = app.clone();
@@ -127,6 +132,7 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             if smoke {
+                picker::smoke();
                 tabs::smoke(&handle)?;
                 std::thread::spawn(move || {
                     for step in 0..3 {
@@ -162,6 +168,7 @@ fn main() {
                                 for w in app.webview_windows().into_values() {
                                     let view =
                                         tabs::native(&w).unwrap().tab().accessoryView(mtm).unwrap();
+                                    assert!(view.menu().is_some());
                                     let label =
                                         view.downcast_ref::<objc2_app_kit::NSTextField>().unwrap();
                                     if label.stringValue().to_string().ends_with(" MiB") {
@@ -183,6 +190,8 @@ fn main() {
                 return Ok(());
             }
             if !probe {
+                let dir = app.path().app_local_data_dir()?;
+                app.state::<policy::State>().lock().unwrap().status = dir.join("menu-ram").exists();
                 let file = app.path().app_local_data_dir()?.join("budget.txt");
                 handle.state::<policy::State>().lock().unwrap().budget =
                     std::fs::read_to_string(file)
@@ -216,6 +225,7 @@ fn main() {
                     let app = handle.clone();
                     if handle
                         .run_on_main_thread(move || {
+                            policy::run_scheduled(&app);
                             memory::refresh(&app);
                             if tick == 0 || tick == 3 {
                                 tabs::snapshot(&app);
