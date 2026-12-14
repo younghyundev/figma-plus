@@ -1,0 +1,180 @@
+use crate::{allowed, open, session, Url, HOME};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWindow, NSWindowOrderingMode};
+use tauri::{
+    menu::{Menu, MenuItem, Submenu},
+    AppHandle, Manager, WebviewWindow,
+};
+
+pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::default(app)?;
+    let tabs = Submenu::new(app, "Tabs", true)?;
+    for (id, text, key) in [
+        ("new-tab", "New Tab", "Cmd+T"),
+        ("paste-link", "Open Copied Figma Link", "Cmd+Shift+O"),
+        ("next-tab", "Next Tab", "Ctrl+Tab"),
+        ("prev-tab", "Previous Tab", "Ctrl+Shift+Tab"),
+    ] {
+        tabs.append(&MenuItem::with_id(app, id, text, true, Some(key))?)?;
+    }
+    for i in 1..=9 {
+        tabs.append(&MenuItem::with_id(
+            app,
+            format!("tab-{i}"),
+            format!("Select Tab {i}"),
+            true,
+            Some(format!("Cmd+{i}")),
+        )?)?;
+    }
+    menu.insert(&tabs, 3)?;
+    Ok(menu)
+}
+
+// Called only from the AppKit main thread. The Tauri window owns this NSWindow.
+fn native(window: &WebviewWindow) -> tauri::Result<&NSWindow> {
+    Ok(unsafe { &*window.ns_window()?.cast::<NSWindow>() })
+}
+pub fn attach(parent: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
+    let base = native(parent)?;
+    let child = native(new)?;
+    base.addTabbedWindow_ordered(child, NSWindowOrderingMode::Above);
+    child.makeKeyAndOrderFront(None);
+    Ok(())
+}
+fn focused(app: &AppHandle) -> Option<WebviewWindow> {
+    app.webview_windows()
+        .into_values()
+        .find(|w| w.is_focused().unwrap_or(false))
+}
+pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    let current = focused(app);
+    if matches!(id, "new-tab" | "paste-link") {
+        let url = if id == "new-tab" {
+            Url::parse(HOME).unwrap()
+        } else {
+            // Read plain text only on the user's explicit menu action.
+            let text =
+                NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+            let Some(link) = text
+                .and_then(|s| Url::parse(s.to_string().trim()).ok())
+                .filter(allowed)
+            else {
+                objc2_app_kit::NSBeep();
+                return Ok(());
+            };
+            link
+        };
+        open(app, url, current, false, false)?;
+    } else if let Some(w) = current {
+        let window = native(&w)?;
+        match id {
+            "next-tab" => window.selectNextTab(None),
+            "prev-tab" => window.selectPreviousTab(None),
+            _ => {
+                if let Some(i) = id
+                    .strip_prefix("tab-")
+                    .and_then(|n| n.parse::<usize>().ok())
+                {
+                    if let Some(list) = window.tabbedWindows() {
+                        if (1..=list.count()).contains(&i) {
+                            list.objectAtIndex(i - 1).makeKeyAndOrderFront(None)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub type Pending = std::sync::Mutex<std::collections::HashMap<String, Url>>;
+
+// Keep background documents unloaded until their native tab is selected.
+pub fn restore(
+    app: &AppHandle,
+    first: &WebviewWindow,
+    urls: Vec<Url>,
+    private: bool,
+) -> tauri::Result<()> {
+    let mut sleeping = Vec::new();
+    for (i, url) in urls.into_iter().enumerate().rev() {
+        let w = open(
+            app,
+            Url::parse("about:blank").unwrap(),
+            Some(first.clone()),
+            false,
+            private,
+        )?;
+        w.set_title(&format!("◌  Tab {}", i + 2))?;
+        app.state::<Pending>()
+            .lock()
+            .unwrap()
+            .insert(w.label().to_owned(), url);
+        sleeping.push(w);
+    }
+    native(first)?.makeKeyAndOrderFront(None);
+    for w in sleeping {
+        let handle = app.clone();
+        let label = w.label().to_owned();
+        w.on_window_event(move |event| match event {
+            tauri::WindowEvent::Focused(true) => {
+                if let Some(tab) = handle.get_webview_window(&label) {
+                    if native(&tab).is_ok_and(|n| n.isKeyWindow()) {
+                        let target = handle.state::<Pending>().lock().unwrap().remove(&label);
+                        if let Some(url) = target {
+                            if tab.navigate(url.clone()).is_err() {
+                                handle
+                                    .state::<Pending>()
+                                    .lock()
+                                    .unwrap()
+                                    .insert(label.clone(), url);
+                            }
+                        }
+                    }
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
+                handle.state::<Pending>().lock().unwrap().remove(&label);
+            }
+            _ => (),
+        });
+    }
+    Ok(())
+}
+
+pub fn snapshot(app: &AppHandle) {
+    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    if windows.is_empty() {
+        return;
+    }
+    windows.sort_by_key(|w| (!w.is_focused().unwrap_or(false), w.label().to_owned()));
+    let mut lines = vec![];
+    for w in windows.iter().take(session::LIMIT) {
+        if let Some(saved) = app.state::<Pending>().lock().unwrap().get(w.label()) {
+            lines.push(saved.to_string());
+            continue;
+        }
+        let Ok(url) = w.url() else { return };
+        if url.as_str() == "about:blank" {
+            return;
+        }
+        lines.push(session::document(&url).unwrap_or_else(|| HOME.to_string()));
+    }
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        if session::save(&dir.join("tabs.txt"), &lines.join("\n")).is_err() {
+            eprintln!("Could not save tabs")
+        }
+    }
+}
+
+pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
+    let a = open(app, Url::parse(HOME).unwrap(), None, false, true)?;
+    let b = open(app, Url::parse(HOME).unwrap(), Some(a.clone()), false, true)?;
+    assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 2);
+    native(&a)?.makeKeyAndOrderFront(None);
+    assert_eq!(native(&b)?.tabbedWindows().unwrap().count(), 2);
+    restore(app, &a, vec![Url::parse(HOME).unwrap()], true)?;
+    assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 3);
+    assert_eq!(app.state::<Pending>().lock().unwrap().len(), 1);
+    eprintln!("Native tab group and deferred restore OK");
+    Ok(())
+}

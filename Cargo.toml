@@ -1,6 +1,6 @@
 [package]
 name = "figma-webview"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 
 [build-dependencies]
@@ -8,6 +8,7 @@ tauri-build = "2"
 
 [dependencies]
 tauri = "2"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSWindow", "NSGraphics", "NSPasteboard", "std"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
