@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
+#import "strip.h"
 
 typedef void (*FPCommand)(const char *, const char *);
 static char toolbarKey;
@@ -9,8 +10,10 @@ static NSString *local(NSString *en, NSString *ko) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
 }
 
-@interface FPDesktop : NSObject <NSToolbarDelegate>
+@interface FPDesktop : NSObject
 @property(copy) NSString *source;
+@property(strong) FPStrip *strip;
+@property(strong) id closeMonitor;
 @property(assign) FPCommand send;
 @property(weak) NSWindow *window;
 @property(strong) NSVisualEffectView *home;
@@ -19,36 +22,6 @@ static NSString *local(NSString *en, NSString *ko) {
 @end
 
 @implementation FPDesktop
-- (NSArray *)toolbarDefaultItemIdentifiers:(NSToolbar *)toolbar {
-    return @[@"home", @"back", @"forward", NSToolbarFlexibleSpaceItemIdentifier,
-             @"find", @"paste-link", @"new-tab"];
-}
-- (NSArray *)toolbarAllowedItemIdentifiers:(NSToolbar *)toolbar {
-    return [self toolbarDefaultItemIdentifiers:toolbar];
-}
-- (NSToolbarItem *)toolbar:(NSToolbar *)toolbar itemForItemIdentifier:(NSString *)key
- willBeInsertedIntoToolbar:(BOOL)flag {
-    NSDictionary *specs = @{
-        @"home": @[@"house.fill",local(@"Home",@"홈"),@"⌘⇧H"],
-        @"back": @[@"chevron.left",local(@"Back",@"뒤로"),@"⌘["],
-        @"forward": @[@"chevron.right",local(@"Forward",@"앞으로"),@"⌘]"],
-        @"find": @[@"magnifyingglass",local(@"Find Tab",@"탭 검색"),@"⌘⇧A"],
-        @"paste-link": @[@"link",local(@"Open Copied Link",@"복사한 링크 열기"),@"⌘⇧O"],
-        @"new-tab": @[@"plus",local(@"New Tab",@"새 탭"),@"⌘T"]
-    };
-    NSArray *spec=specs[key];
-    if (!spec) return nil;
-    NSToolbarItem *item=[[NSToolbarItem alloc] initWithItemIdentifier:key];
-    item.label=spec[1];
-    item.toolTip=[NSString stringWithFormat:@"%@  %@",spec[1],spec[2]];
-    if (@available(macOS 11.0,*)) item.image=[NSImage imageWithSystemSymbolName:spec[0] accessibilityDescription:spec[1]];
-    item.target=self;
-    item.action=@selector(invoke:);
-    return item;
-}
-- (void)invoke:(NSToolbarItem *)item {
-    self.send(self.source.UTF8String,item.itemIdentifier.UTF8String);
-}
 - (void)choose:(NSButton *)button {
     NSString *command=button.identifier;
     [self dismiss];
@@ -98,7 +71,7 @@ static NSString *local(NSString *en, NSString *ko) {
     [self.list scrollPoint:NSMakePoint(0,self.list.isFlipped ? 0 : size.height)];
     NSView *container=self.window.contentView;
     CGFloat height=NSHeight(scroll.frame);
-    CGFloat y=container.isFlipped ? 10 : NSHeight(container.bounds)-height-10;
+    CGFloat y=container.isFlipped ? 44 : NSHeight(container.bounds)-height-44;
     NSRect frame=NSMakeRect(12,y,NSWidth(scroll.frame),height);
     self.home=[[NSVisualEffectView alloc] initWithFrame:frame];
     self.home.material=NSVisualEffectMaterialPopover;
@@ -138,6 +111,7 @@ static NSString *local(NSString *en, NSString *ko) {
     self.home=nil;
 }
 - (void)dealloc {
+    if (_closeMonitor) [NSEvent removeMonitor:_closeMonitor];
     if (_outsideClick) [NSEvent removeMonitor:_outsideClick];
 }
 @end
@@ -149,17 +123,48 @@ void fp_install(void *raw,const char *source,FPCommand send) {
     desktop.window=window;
     desktop.send=send;
     objc_setAssociatedObject(window,&toolbarKey,desktop,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    NSToolbar *bar=[[NSToolbar alloc] initWithIdentifier:@"figma-plus.desktop"];
-    bar.delegate=desktop;
-    bar.displayMode=NSToolbarDisplayModeIconOnly;
-    window.toolbar=bar;
-    if (@available(macOS 11.0,*)) window.toolbarStyle=NSWindowToolbarStyleUnifiedCompact;
+    window.tabbingMode=NSWindowTabbingModeDisallowed;
+    window.titleVisibility=NSWindowTitleHidden;
+    window.titlebarAppearsTransparent=YES;
+    NSView *container=window.contentView;
+    CGFloat y=container.isFlipped ? 0 : NSHeight(container.bounds)-38;
+    desktop.strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,y,NSWidth(container.bounds),38)];
+    desktop.strip.autoresizingMask=NSViewWidthSizable | (container.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+    __weak FPDesktop *weakDesktop=desktop;
+    desktop.strip.invoke=^(NSString *cmd){
+        FPDesktop *d=weakDesktop;
+        if (!d) return;
+        if (![cmd isEqual:@"home"]) [d dismiss];
+        d.send(d.source.UTF8String,cmd.UTF8String);
+    };
+    [container addSubview:desktop.strip];
+    desktop.closeMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
+        FPDesktop *d=weakDesktop;
+        if (d && event.window==d.window && (event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift|NSEventModifierFlagControl))==NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"w"]){
+            d.strip.invoke(@"close-tab");
+            return nil;
+        }
+        return event;
+    }];
 }
 
 static FPDesktop *controller(void *raw) {
     return objc_getAssociatedObject((__bridge NSWindow *)raw,&toolbarKey);
 }
 
+void fp_update(void *raw,const char *idStr,const char *title,const char *icon,const char *ram,int active){
+    FPDesktop *d=controller(raw);
+    NSString *key=[NSString stringWithUTF8String:idStr];
+    if (active) d.source=key;
+    [d.strip update:key title:[NSString stringWithUTF8String:title] icon:[NSString stringWithUTF8String:icon]
+                 ram:ram ? [NSString stringWithUTF8String:ram] : nil active:active];
+}
+void fp_remove(void *raw,const char *key){
+    [controller(raw).strip remove:[NSString stringWithUTF8String:key]];
+}
+int fp_check_strip(void *raw,NSUInteger count,NSUInteger measured){
+    return [controller(raw).strip checkCount:count measured:measured];
+}
 int fp_begin_home(void *raw) {
     FPDesktop *desktop=controller(raw);
     if (!desktop) return 0;
@@ -181,10 +186,10 @@ void fp_row(void *raw,int group,const char *name,const char *key) {
 void fp_show_home(void *raw) { [controller(raw) present]; }
 int fp_check_home(void *raw) {
     FPDesktop *d=controller(raw);
-    NSLog(@"Home toolbar=%lu rows=%lu shown=%d visible=%d height=%g attached=%d", (unsigned long)d.window.toolbar.items.count,(unsigned long)d.list.arrangedSubviews.count,!d.home.hidden,d.window.visible, NSHeight(d.home.frame),d.home.window==d.window);
+    NSLog(@"Home rows=%lu shown=%d visible=%d height=%g attached=%d", (unsigned long)d.list.arrangedSubviews.count,!d.home.hidden,d.window.visible, NSHeight(d.home.frame),d.home.window==d.window);
     NSView *hit=[d.window.contentView hitTest:[d.home convertPoint:NSMakePoint(140,50) toView:d.window.contentView.superview]];
     if (![hit isDescendantOf:d.home]) return 0;
-    return d.window.toolbar.items.count>=6 && d.list.arrangedSubviews.count>=5 && !d.home.hidden && NSHeight(d.home.frame)>100 && d.home.window==d.window;
+    return d.strip.window==d.window && d.list.arrangedSubviews.count>=5 && !d.home.hidden && NSHeight(d.home.frame)>100 && d.home.window==d.window;
 }
 
 

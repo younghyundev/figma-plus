@@ -1,4 +1,5 @@
-use crate::{open, picker, policy, tabs, AppHandle, Manager, Url, WebviewWindow, HOME};
+use crate::strip::{self, Caption};
+use crate::{open, picker, policy, tabs, AppHandle, Manager, Tab, Url, HOME};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     sync::OnceLock,
@@ -11,6 +12,16 @@ extern "C" {
         source: *const c_char,
         action: extern "C" fn(*const c_char, *const c_char),
     );
+    fn fp_update(
+        window: *mut c_void,
+        id: *const c_char,
+        name: *const c_char,
+        icon: *const c_char,
+        ram: *const c_char,
+        active: i32,
+    );
+    fn fp_remove(window: *mut c_void, id: *const c_char);
+    fn fp_check_strip(window: *mut c_void, count: usize, measured: usize) -> i32;
     fn fp_history(web: *mut c_void, forward: i32);
     fn fp_begin_home(window: *mut c_void) -> i32;
     fn fp_row(window: *mut c_void, group: i32, title: *const c_char, key: *const c_char);
@@ -18,12 +29,12 @@ extern "C" {
     fn fp_check_home(window: *mut c_void) -> i32;
 }
 
-pub fn history(w: &WebviewWindow, forward: bool) -> tauri::Result<()> {
+pub fn history(w: &Tab, forward: bool) -> tauri::Result<()> {
     // The callback borrows the live WKWebView only on the main thread.
     w.with_webview(move |web| unsafe { fp_history(web.inner().cast(), forward.into()) })
 }
 
-pub fn install(w: &WebviewWindow) -> tauri::Result<()> {
+pub fn install(w: &tauri::Window) -> tauri::Result<()> {
     APP.get_or_init(|| w.app_handle().clone());
     let id = CString::new(w.label()).unwrap();
     // AppKit retains the controller and copies the label before returning.
@@ -39,18 +50,37 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     // Commands and labels originate from native buttons, never from page content.
     let source = unsafe { CStr::from_ptr(source) }.to_string_lossy();
     let command = unsafe { CStr::from_ptr(command) }.to_string_lossy();
-    if let Some(w) = app.get_webview_window(&source) {
+    if let Some(w) = app.get_webview(&source).or_else(|| strip::active(app)) {
         if action(&w, &command).is_err() {
             objc2_app_kit::NSBeep()
         }
     }
 }
 
-fn action(w: &WebviewWindow, cmd: &str) -> tauri::Result<()> {
+fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let app = w.app_handle();
-    if let Some(label) = cmd.strip_prefix("switch/") {
-        if let Some(target) = app.get_webview_window(label) {
-            tabs::native(&target)?.makeKeyAndOrderFront(None);
+    if let Some((id, pos)) = cmd.strip_prefix("move/").and_then(|s| s.split_once('/')) {
+        if let Ok(index) = pos.parse::<usize>() {
+            app.state::<strip::State>()
+                .lock()
+                .unwrap()
+                .reorder(id, index);
+        }
+    } else if let Some(label) = cmd.strip_prefix("close/") {
+        if let Some(target) = app.get_webview(label) {
+            strip::close(&target)?;
+        }
+    } else if let Some(label) = cmd.strip_prefix("sleep/") {
+        if let Some(target) = app.get_webview(label) {
+            policy::sleep_document(&target);
+        }
+    } else if let Some(label) = cmd.strip_prefix("pin/") {
+        if let Some(target) = app.get_webview(label) {
+            policy::pin(&target, !policy::pinned(app, label));
+        }
+    } else if let Some(label) = cmd.strip_prefix("switch/") {
+        if let Some(target) = app.get_webview(label) {
+            strip::select(&target)?;
         }
     } else if let Some(label) = cmd.strip_prefix("recent/") {
         let state = app.state::<policy::State>();
@@ -62,28 +92,25 @@ fn action(w: &WebviewWindow, cmd: &str) -> tauri::Result<()> {
             .find(|item| item.id == label)
             .cloned();
         if let Some(item) = target {
-            open(app, item.url, Some(w.clone()), false, false)?;
+            open(app, item.url, false, false)?;
             state.lock().unwrap().closed.retain(|item| item.id != label);
         }
     } else if cmd == "files" {
         if let Some(files) = app
-            .webview_windows()
+            .webviews()
             .into_values()
             .find(|tab| picker::address(tab).is_some_and(|u| policy::files(&u)))
         {
-            tabs::native(&files)?.makeKeyAndOrderFront(None);
+            strip::select(&files)?;
         } else {
-            open(
-                app,
-                Url::parse(HOME).unwrap(),
-                Some(w.clone()),
-                false,
-                false,
-            )?;
+            open(app, Url::parse(HOME).unwrap(), false, false)?;
         }
     } else if cmd == "home" {
         home(w)?;
-    } else if matches!(cmd, "back" | "forward" | "find" | "new-tab" | "paste-link") {
+    } else if matches!(
+        cmd,
+        "memory" | "reopen" | "close-tab" | "back" | "forward" | "find" | "new-tab" | "paste-link"
+    ) {
         tabs::action(app, cmd)?;
     }
     Ok(())
@@ -102,13 +129,13 @@ fn group(raw: *mut c_void, kind: i32, rows: Vec<(String, String)>) {
     }
 }
 
-pub fn home(w: &WebviewWindow) -> tauri::Result<()> {
-    let raw = w.ns_window()?;
+pub fn home(w: &Tab) -> tauri::Result<()> {
+    let raw = w.window().ns_window()?;
     if unsafe { fp_begin_home(raw) } == 0 {
         return Ok(());
     }
     let app = w.app_handle();
-    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    let mut windows: Vec<_> = app.webviews().into_values().collect();
     windows.sort_by_key(|t| t.label().to_owned());
     let mut pins = Vec::new();
     let mut others = Vec::new();
@@ -137,9 +164,42 @@ pub fn home(w: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn smoke(w: &WebviewWindow) -> tauri::Result<()> {
-    assert_ne!(unsafe { fp_check_home(w.ns_window()?) }, 0);
+pub fn smoke(w: &Tab) -> tauri::Result<()> {
+    assert_ne!(unsafe { fp_check_home(w.window().ns_window()?) }, 0);
     home(w)?;
     eprintln!("AppKit toolbar and Home panel OK");
     Ok(())
+}
+
+pub fn update(w: &Tab, ram: Option<&str>) {
+    let Ok(raw) = w.window().ns_window() else {
+        return;
+    };
+    let id = CString::new(w.label()).unwrap();
+    let title = CString::new(w.title().unwrap_or_default().replace('\0', "")).unwrap();
+    let icon = CString::new(picker::symbol(w)).unwrap();
+    let ram = ram.map(|s| CString::new(s).unwrap());
+    unsafe {
+        fp_update(
+            raw,
+            id.as_ptr(),
+            title.as_ptr(),
+            icon.as_ptr(),
+            ram.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            w.selected().into(),
+        )
+    }
+}
+pub fn remove(app: &AppHandle, label: &str) {
+    let id = CString::new(label).unwrap();
+    if let Some(window) = app.get_window("workspace") {
+        unsafe { fp_remove(window.ns_window().unwrap(), id.as_ptr()) }
+    }
+}
+pub fn check_strip(app: &AppHandle, measured: usize) {
+    let raw = app.get_window("workspace").unwrap().ns_window().unwrap();
+    assert_ne!(
+        unsafe { fp_check_strip(raw, app.webviews().len(), measured) },
+        0
+    );
 }

@@ -1,43 +1,17 @@
-use crate::{policy, session, tabs, AppHandle, Manager, Url, WebviewWindow};
-use std::{
-    ffi::{c_char, c_void, CStr, CString},
-    sync::OnceLock,
-};
-
-static APP: OnceLock<AppHandle> = OnceLock::new();
+use crate::strip::{self, Caption};
+use crate::{policy, session, tabs, AppHandle, Manager, Tab, Url};
+use std::ffi::{c_char, CString};
 extern "C" {
     fn fp_find(titles: *const *const c_char, count: usize, test: i32) -> isize;
     fn fp_status(text: *const c_char);
-    fn fp_background(window: *mut c_void, switch_away: i32) -> i32;
-    fn fp_decorate(
-        window: *mut c_void,
-        label: *const c_char,
-        symbol: *const c_char,
-        action: extern "C" fn(*const c_char),
-    );
 }
-
-// The native menu keeps a copy of the Tauri label. Resolve the window again
-// when clicked, since a tab may have closed while the menu was open.
-extern "C" fn sleep_action(label: *const c_char) {
-    let Some(app) = APP.get() else { return };
-    if label.is_null() {
-        return;
+pub fn background(w: &Tab, switch: bool) -> bool {
+    if switch && w.selected() {
+        let _ = strip::cycle(w.app_handle(), 1);
     }
-    let Ok(label) = unsafe { CStr::from_ptr(label) }.to_str() else {
-        return;
-    };
-    if let Some(w) = app.get_webview_window(label) {
-        policy::sleep_document(&w)
-    }
+    !w.selected()
 }
-
-pub fn background(w: &WebviewWindow, switch: bool) -> bool {
-    w.ns_window()
-        .is_ok_and(|raw| unsafe { fp_background(raw, switch.into()) != 0 })
-}
-
-pub fn address(w: &WebviewWindow) -> Option<Url> {
+pub fn address(w: &Tab) -> Option<Url> {
     let saved = w
         .app_handle()
         .state::<tabs::Pending>()
@@ -48,7 +22,7 @@ pub fn address(w: &WebviewWindow) -> Option<Url> {
     saved.or_else(|| w.url().ok())
 }
 
-fn symbol(w: &WebviewWindow) -> &'static str {
+pub fn symbol(w: &Tab) -> &'static str {
     if policy::scheduled(w) {
         return "◷";
     }
@@ -62,15 +36,9 @@ fn symbol(w: &WebviewWindow) -> &'static str {
     }
 }
 
-pub fn decorate(w: &WebviewWindow) {
-    let Ok(raw) = w.ns_window() else { return };
-    APP.get_or_init(|| w.app_handle().clone());
-    let id = CString::new(w.label()).unwrap();
-    let icon = CString::new(symbol(w)).unwrap();
-    // Called on the AppKit thread; native code copies strings synchronously.
-    unsafe { fp_decorate(raw, id.as_ptr(), icon.as_ptr(), sleep_action) }
+pub fn decorate(w: &Tab) {
+    crate::desktop::update(w, None);
 }
-
 pub fn status(text: Option<&str>) {
     let text = text.map(|s| CString::new(s).unwrap());
     unsafe { fp_status(text.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())) }
@@ -87,23 +55,23 @@ fn pick(names: &[String], test: bool) -> Option<usize> {
 }
 
 pub fn find(app: &AppHandle) -> tauri::Result<()> {
-    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    let mut windows: Vec<_> = app.webviews().into_values().collect();
     windows.sort_by_key(|w| (!policy::pinned(app, w.label()), w.label().to_owned()));
     let names: Vec<_> = windows
         .iter()
         .map(|w| format!("{}  {}", symbol(w), w.title().unwrap_or_default()))
         .collect();
     if let Some(i) = pick(&names, false) {
-        if let Some(w) = app.get_webview_window(windows[i].label()) {
-            tabs::native(&w)?.makeKeyAndOrderFront(None);
+        if let Some(w) = app.get_webview(windows[i].label()) {
+            strip::select(&w)?;
         }
     }
     Ok(())
 }
 
-pub fn existing(app: &AppHandle, url: &Url) -> Option<WebviewWindow> {
+pub fn existing(app: &AppHandle, url: &Url) -> Option<Tab> {
     let key = session::identity(url)?;
-    app.webview_windows()
+    app.webviews()
         .into_values()
         .find(|w| address(w).and_then(|u| session::identity(&u)).as_ref() == Some(&key))
 }

@@ -1,10 +1,12 @@
+use crate::strip::{self, Caption};
+use crate::Tab;
 use crate::{allowed, memory, picker, session, tabs, Url, HOME};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::Mutex,
     time::Instant,
 };
-use tauri::{AppHandle, Manager, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager};
 
 #[derive(Clone)]
 pub struct Closed {
@@ -36,7 +38,7 @@ impl Policy {
 pub fn pinned(app: &AppHandle, label: &str) -> bool {
     app.state::<State>().lock().unwrap().pinned.contains(label)
 }
-pub fn pin(w: &WebviewWindow, yes: bool) {
+pub fn pin(w: &Tab, yes: bool) {
     let app = w.app_handle();
     let state = app.state::<State>();
     let mut p = state.lock().unwrap();
@@ -50,7 +52,7 @@ pub fn pin(w: &WebviewWindow, yes: bool) {
     let old = w.title().unwrap_or_default();
     title(w, &old)
 }
-pub fn title(w: &WebviewWindow, name: &str) {
+pub fn title(w: &Tab, name: &str) {
     let pending = w
         .app_handle()
         .state::<tabs::Pending>()
@@ -71,7 +73,7 @@ pub fn title(w: &WebviewWindow, name: &str) {
 pub fn files(url: &Url) -> bool {
     allowed(url) && (url.path() == "/files" || url.path().starts_with("/files/"))
 }
-fn reopen_url(w: &WebviewWindow) -> Option<Url> {
+fn reopen_url(w: &Tab) -> Option<Url> {
     let app = w.app_handle();
     if let Some(url) = app.state::<tabs::Pending>().lock().unwrap().get(w.label()) {
         return Some(url.clone());
@@ -83,61 +85,55 @@ fn reopen_url(w: &WebviewWindow) -> Option<Url> {
     Url::parse(&session::document(&url)?).ok()
 }
 
-pub fn watch(w: &WebviewWindow) {
-    let app = w.app_handle().clone();
-    let id = w.label().to_string();
-    w.on_window_event(move |event| {
-        let state = app.state::<State>();
-        match event {
-            WindowEvent::CloseRequested { .. } => {
-                if let Some(w) = app.get_webview_window(&id) {
-                    if let Some(url) = reopen_url(&w) {
-                        let title = w.title().unwrap_or_default();
-                        state.lock().unwrap().push(Closed {
-                            id: id.clone(),
-                            title,
-                            url,
-                        });
-                    }
-                }
-            }
-            WindowEvent::Destroyed => {
-                app.state::<tabs::Pending>().lock().unwrap().remove(&id);
-                let mut p = state.lock().unwrap();
-                p.idle.remove(&id);
-                p.pinned.remove(&id);
-                p.timers.remove(&id);
-            }
-            WindowEvent::Focused(true) => {
-                state.lock().unwrap().idle.remove(&id);
-                state.lock().unwrap().timers.remove(&id);
-                if let Some(tab) = app.get_webview_window(&id) {
-                    if tabs::native(&tab).is_ok_and(|n| n.isKeyWindow()) {
-                        let target = app.state::<tabs::Pending>().lock().unwrap().remove(&id);
-                        if let Some(url) = target {
-                            if tab.navigate(url.clone()).is_err() {
-                                app.state::<tabs::Pending>()
-                                    .lock()
-                                    .unwrap()
-                                    .insert(id.clone(), url);
-                            }
-                        }
-                    }
-                }
-            }
-            _ => (),
+pub fn closed_item(w: &Tab) -> Option<Closed> {
+    Some(Closed {
+        id: w.label().to_owned(),
+        title: w.title().unwrap_or_default(),
+        url: reopen_url(w)?,
+    })
+}
+pub fn forget(app: &AppHandle, id: &str, item: Option<Closed>) {
+    app.state::<tabs::Pending>().lock().unwrap().remove(id);
+    let state = app.state::<State>();
+    let mut p = state.lock().unwrap();
+    if let Some(item) = item {
+        p.push(item)
+    }
+    p.idle.remove(id);
+    p.pinned.remove(id);
+    p.timers.remove(id);
+}
+pub fn activate(w: &Tab) {
+    let app = w.app_handle();
+    let state = app.state::<State>();
+    {
+        let mut p = state.lock().unwrap();
+        p.idle.remove(w.label());
+        p.timers.remove(w.label());
+    }
+    let target = app
+        .state::<tabs::Pending>()
+        .lock()
+        .unwrap()
+        .remove(w.label());
+    if let Some(url) = target {
+        if w.navigate(url.clone()).is_err() {
+            app.state::<tabs::Pending>()
+                .lock()
+                .unwrap()
+                .insert(w.label().to_owned(), url);
         }
-    });
+    }
 }
 
-pub fn action(app: &AppHandle, current: Option<WebviewWindow>, id: &str) -> tauri::Result<()> {
+pub fn action(app: &AppHandle, current: Option<Tab>, id: &str) -> tauri::Result<()> {
     let state = app.state::<State>();
     let budget = state.lock().unwrap().budget;
     match id {
         "reopen" => {
             let target = state.lock().unwrap().closed.pop_front();
             if let Some(item) = target {
-                if let Err(err) = crate::open(app, item.url.clone(), current, false, false) {
+                if let Err(err) = crate::open(app, item.url.clone(), false, false) {
                     state.lock().unwrap().push(item);
                     return Err(err);
                 }
@@ -203,7 +199,7 @@ pub fn toggle_status(app: &AppHandle) {
     }
 }
 
-pub fn scheduled(w: &WebviewWindow) -> bool {
+pub fn scheduled(w: &Tab) -> bool {
     w.app_handle()
         .state::<State>()
         .lock()
@@ -212,7 +208,7 @@ pub fn scheduled(w: &WebviewWindow) -> bool {
         .contains_key(w.label())
 }
 
-fn unload(w: &WebviewWindow, expected: &Url) {
+fn unload(w: &Tab, expected: &Url) {
     let app = w.app_handle();
     if !picker::background(w, false)
         || pinned(app, w.label())
@@ -236,7 +232,7 @@ fn unload(w: &WebviewWindow, expected: &Url) {
 
 // A one-shot timer is armed only after explicit sync confirmation. Never
 // infer saving from network idleness or the absence of an error banner.
-pub fn sleep_document(w: &WebviewWindow) {
+pub fn sleep_document(w: &Tab) {
     let app = w.app_handle();
     if app
         .state::<tabs::Pending>()
@@ -244,9 +240,7 @@ pub fn sleep_document(w: &WebviewWindow) {
         .unwrap()
         .contains_key(w.label())
     {
-        if let Ok(n) = tabs::native(w) {
-            n.makeKeyAndOrderFront(None)
-        }
+        let _ = strip::select(w);
         return;
     }
     if app
@@ -321,7 +315,7 @@ pub fn run_scheduled(app: &AppHandle) {
     let state = app.state::<State>();
     let timers = state.lock().unwrap().timers.clone();
     for (id, (url, start)) in timers {
-        let Some(w) = app.get_webview_window(&id) else {
+        let Some(w) = app.get_webview(&id) else {
             continue;
         };
         let action = timer_action(
@@ -352,12 +346,9 @@ pub fn sweep(app: &AppHandle, manual: bool) {
         return;
     }
     let mut candidates = vec![];
-    for w in app.webview_windows().into_values() {
+    for w in app.webviews().into_values() {
         let id = w.label();
-        if pinned(app, id)
-            || !tabs::native(&w).is_ok_and(|n| !n.isVisible() && !n.isKeyWindow())
-            || !w.url().is_ok_and(|url| files(&url))
-        {
+        if pinned(app, id) || w.selected() || !w.url().is_ok_and(|url| files(&url)) {
             state.lock().unwrap().idle.remove(id);
             continue;
         }

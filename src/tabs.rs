@@ -1,8 +1,9 @@
-use crate::{allowed, open, policy, session, Url, HOME};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSWindow, NSWindowOrderingMode};
+use crate::strip::{self, Caption};
+use crate::{allowed, open, policy, session, Tab, Url, HOME};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
 use tauri::{
     menu::{Menu, MenuItem, Submenu},
-    AppHandle, Manager, WebviewWindow,
+    AppHandle, Manager,
 };
 
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
@@ -44,27 +45,11 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
-// Called only from the AppKit main thread. The Tauri window owns this NSWindow.
-pub fn native(window: &WebviewWindow) -> tauri::Result<&NSWindow> {
-    Ok(unsafe { &*window.ns_window()?.cast::<NSWindow>() })
-}
-pub fn attach(parent: &WebviewWindow, new: &WebviewWindow) -> tauri::Result<()> {
-    let base = native(parent)?;
-    let child = native(new)?;
-    base.addTabbedWindow_ordered(child, NSWindowOrderingMode::Above);
-    child.makeKeyAndOrderFront(None);
-    Ok(())
-}
-fn focused(app: &AppHandle) -> Option<WebviewWindow> {
-    app.webview_windows()
-        .into_values()
-        .find(|w| w.is_focused().unwrap_or(false))
-}
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     if id == "find" {
         return crate::picker::find(app);
     }
-    let current = focused(app);
+    let current = strip::active(app);
     if matches!(id, "home" | "back" | "forward") {
         if let Some(w) = current {
             match id {
@@ -103,21 +88,27 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
             };
             link
         };
-        open(app, url, current, false, false)?;
+        open(app, url, false, false)?;
     } else if let Some(w) = current {
-        let window = native(&w)?;
         match id {
-            "next-tab" => window.selectNextTab(None),
-            "prev-tab" => window.selectPreviousTab(None),
+            "next-tab" => strip::cycle(app, 1)?,
+            "prev-tab" => strip::cycle(app, -1)?,
+            "close-tab" => strip::close(&w)?,
             _ => {
                 if let Some(i) = id
                     .strip_prefix("tab-")
-                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
                 {
-                    if let Some(list) = window.tabbedWindows() {
-                        if (1..=list.count()).contains(&i) {
-                            list.objectAtIndex(i - 1).makeKeyAndOrderFront(None)
-                        }
+                    let label = app
+                        .state::<strip::State>()
+                        .lock()
+                        .unwrap()
+                        .order
+                        .get(i)
+                        .cloned();
+                    if let Some(t) = label.and_then(|id| app.get_webview(&id)) {
+                        strip::select(&t)?
                     }
                 }
             }
@@ -131,19 +122,12 @@ pub type Pending = std::sync::Mutex<std::collections::HashMap<String, Url>>;
 // Keep background documents unloaded until their native tab is selected.
 pub fn restore(
     app: &AppHandle,
-    first: &WebviewWindow,
+    first: &Tab,
     urls: Vec<(Url, bool)>,
     private: bool,
 ) -> tauri::Result<()> {
-    let mut sleeping = Vec::new();
-    for (i, (url, pinned)) in urls.into_iter().enumerate().rev() {
-        let w = open(
-            app,
-            Url::parse("about:blank").unwrap(),
-            Some(first.clone()),
-            false,
-            private,
-        )?;
+    for (i, (url, pinned)) in urls.into_iter().enumerate() {
+        let w = open(app, Url::parse("about:blank").unwrap(), false, private)?;
         w.set_title(&format!("◌  Tab {}", i + 2))?;
         app.state::<Pending>()
             .lock()
@@ -152,25 +136,28 @@ pub fn restore(
         if pinned {
             policy::pin(&w, true)
         }
-        sleeping.push(w);
     }
-    native(first)?.makeKeyAndOrderFront(None);
-    for w in sleeping {
-        policy::watch(&w);
-    }
+    strip::select(first)?;
     Ok(())
 }
 
 pub fn snapshot(app: &AppHandle) {
-    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    if !app.state::<strip::State>().lock().unwrap().persist {
+        return;
+    }
+    let mut windows: Vec<_> = app.webviews().into_values().collect();
     if windows.is_empty() {
         return;
     }
+    let order = app.state::<strip::State>().lock().unwrap().order.clone();
     windows.sort_by_key(|w| {
         (
-            !w.is_focused().unwrap_or(false),
+            !w.selected(),
             !policy::pinned(app, w.label()),
-            w.label().to_owned(),
+            order
+                .iter()
+                .position(|x| x == w.label())
+                .unwrap_or(usize::MAX),
         )
     });
     let mut lines = vec![];
@@ -207,26 +194,26 @@ pub fn snapshot(app: &AppHandle) {
 }
 
 pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
-    let a = open(app, Url::parse(HOME).unwrap(), None, false, true)?;
-    let b = open(app, Url::parse(HOME).unwrap(), Some(a.clone()), false, true)?;
-    assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 2);
-    native(&a)?.makeKeyAndOrderFront(None);
+    let a = open(app, Url::parse(HOME).unwrap(), false, true)?;
+    let b = open(app, Url::parse(HOME).unwrap(), false, true)?;
+    assert_eq!(app.webviews().len(), 2);
+    strip::select(&a)?;
     assert!(crate::picker::background(&a, true));
     assert!(!crate::picker::background(&b, false));
-    native(&a)?.makeKeyAndOrderFront(None);
-    assert_eq!(native(&b)?.tabbedWindows().unwrap().count(), 2);
+    strip::select(&a)?;
+    assert_eq!(app.webviews().len(), 2);
     restore(app, &a, vec![(Url::parse(HOME).unwrap(), true)], true)?;
-    assert_eq!(native(&a)?.tabbedWindows().unwrap().count(), 3);
+    assert_eq!(app.webviews().len(), 3);
     assert_eq!(app.state::<Pending>().lock().unwrap().len(), 1);
     assert_eq!(
-        app.webview_windows()
+        app.webviews()
             .values()
             .filter(|w| policy::pinned(app, w.label()))
             .count(),
         1
     );
     let sleeping = app
-        .webview_windows()
+        .webviews()
         .into_values()
         .find(|w| policy::pinned(app, w.label()))
         .unwrap();

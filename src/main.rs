@@ -1,4 +1,4 @@
-use tauri::{webview::PageLoadEvent, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{webview::PageLoadEvent, webview::WebviewBuilder, Url, WebviewUrl};
 
 const HOME: &str = "https://www.figma.com/files/";
 
@@ -17,17 +17,13 @@ mod policy;
 mod session;
 mod tabs;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager};
+mod strip;
+type Tab = tauri::Webview;
 
-fn open(
-    app: &AppHandle,
-    url: Url,
-    parent: Option<WebviewWindow>,
-    probe: bool,
-    private: bool,
-) -> tauri::Result<WebviewWindow> {
+fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<Tab> {
     if let Some(existing) = picker::existing(app, &url) {
-        tabs::native(&existing)?.makeKeyAndOrderFront(None);
+        strip::select(&existing)?;
         return Ok(existing);
     }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -35,23 +31,19 @@ fn open(
     let handle = app.clone();
     let source = label.clone();
     let deferred = url.as_str() == "about:blank";
-    let w = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title("figma-plus")
-        .tabbing_identifier("figma-plus")
-        .visible(parent.is_none())
+    let host = app.get_window("workspace").expect("workspace");
+    let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         .incognito(private)
-        .inner_size(1280., 840.)
-        .min_inner_size(720., 480.)
+        .focused(!deferred)
         .on_navigation(|url| allowed(url) || url.as_str() == "about:blank")
         .on_new_window(move |url, _| {
             if session::document(&url).is_some() {
                 let app = handle.clone();
                 let from = source.clone();
                 let _ = handle.run_on_main_thread(move || {
-                    if let Some(parent) = app.get_webview_window(&from) {
-                        if open(&app, url, Some(parent), probe, private).is_err() {
-                            eprintln!("Could not open tab")
-                        }
+                    if app.get_webview(&from).is_some() && open(&app, url, probe, private).is_err()
+                    {
+                        eprintln!("Could not open tab")
                     }
                 });
             }
@@ -92,15 +84,13 @@ fn open(
                     }
                 }
             }
-        })
-        .build()?;
-    desktop::install(&w)?;
-    if let Some(base) = parent {
-        tabs::attach(&base, &w)?;
-    }
-    if !deferred {
-        policy::watch(&w);
-    }
+        });
+    let w = host.add_child(
+        builder,
+        tauri::LogicalPosition::new(0., strip::HEIGHT),
+        strip::size(&host)?,
+    )?;
+    strip::register(&w, deferred)?;
     Ok(w)
 }
 
@@ -123,6 +113,7 @@ fn main() {
         }
     }
     tauri::Builder::default()
+        .manage(strip::State::default())
         .manage(tabs::Pending::default())
         .manage(policy::State::default())
         .menu(tabs::menu)
@@ -133,11 +124,13 @@ fn main() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            strip::create(&handle)?;
+            handle.state::<strip::State>().lock().unwrap().persist = !smoke && !probe;
             if smoke {
                 picker::smoke();
                 tabs::smoke(&handle)?;
                 let home_window = handle
-                    .webview_windows()
+                    .webviews()
                     .into_values()
                     .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
                     .unwrap();
@@ -157,13 +150,13 @@ fn main() {
                                 }
                                 if step == 1 {
                                     let waiting = app
-                                        .webview_windows()
+                                        .webviews()
                                         .into_values()
                                         .find(|w| policy::pinned(&app, w.label()))
                                         .unwrap();
-                                    waiting.close().unwrap();
+                                    strip::close(&waiting).unwrap();
                                 } else if step == 2 {
-                                    assert_eq!(app.webview_windows().len(), 2);
+                                    assert_eq!(app.webviews().len(), 2);
                                     assert!(app
                                         .state::<tabs::Pending>()
                                         .lock()
@@ -178,20 +171,7 @@ fn main() {
                                 }
                                 memory::refresh(&app);
                                 let result = memory::sample(&app);
-                                let mtm = objc2_foundation::MainThreadMarker::new().unwrap();
-                                let mut measured = 0;
-                                for w in app.webview_windows().into_values() {
-                                    let view =
-                                        tabs::native(&w).unwrap().tab().accessoryView(mtm).unwrap();
-                                    assert!(view.menu().is_some());
-                                    let label =
-                                        view.downcast_ref::<objc2_app_kit::NSTextField>().unwrap();
-                                    if label.stringValue().to_string().ends_with(" MiB") {
-                                        measured += 1;
-                                    }
-                                }
-                                assert!(measured >= result.count);
-                                eprintln!("RAM labels with readings={measured}");
+                                desktop::check_strip(&app, result.count);
                                 eprintln!(
                                     "WebContent processes={} MiB={}",
                                     result.count,
@@ -227,7 +207,7 @@ fn main() {
                 urls.push((Url::parse(HOME)?, false))
             }
             let (url, pinned) = urls.remove(0);
-            let first = open(&handle, url, None, probe, false)?;
+            let first = open(&handle, url, probe, false)?;
             if pinned {
                 policy::pin(&first, true)
             }

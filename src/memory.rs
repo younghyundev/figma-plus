@@ -1,5 +1,7 @@
+use crate::strip::Caption;
+use crate::Tab;
 use objc2::{msg_send, runtime::AnyObject, sel};
-use objc2_app_kit::{NSAlert, NSColor, NSFont, NSTextField};
+use objc2_app_kit::NSAlert;
 use objc2_foundation::{MainThreadMarker, NSString};
 use std::{
     collections::HashMap,
@@ -8,7 +10,7 @@ use std::{
         Arc,
     },
 };
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager};
 
 pub fn alert(title: &str, body: &str, buttons: &[&str]) -> isize {
     let alert = NSAlert::new(MainThreadMarker::new().expect("AppKit main thread"));
@@ -21,7 +23,7 @@ pub fn alert(title: &str, body: &str, buttons: &[&str]) -> isize {
 }
 
 // Best effort on macOS. Never infer ownership from PID proximity.
-fn renderer(w: &WebviewWindow) -> Option<i32> {
+fn renderer(w: &Tab) -> Option<i32> {
     let pid = Arc::new(AtomicI32::new(0));
     let output = pid.clone();
     w.with_webview(move |view| {
@@ -59,30 +61,11 @@ fn ram_text(bytes: Option<u64>) -> String {
     }
 }
 
-// Keep the RAM label separate from the page title, including pin and sleep markers.
-fn update_label(w: &WebviewWindow, bytes: Option<u64>) {
-    let Ok(native) = crate::tabs::native(w) else {
-        return;
-    };
-    let mtm = MainThreadMarker::new().expect("AppKit main thread");
-    let tab = native.tab();
-    let value = NSString::from_str(&ram_text(bytes));
-    if let Some(view) = tab.accessoryView(mtm) {
-        if let Some(label) = view.downcast_ref::<NSTextField>() {
-            if label.stringValue() != value {
-                label.setStringValue(&value);
-            }
-        }
-        return;
-    }
-    let label = NSTextField::labelWithString(&value, mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    label.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    label.sizeToFit();
-    tab.setAccessoryView(Some(&label));
+fn update_label(w: &Tab, bytes: Option<u64>) {
+    crate::desktop::update(w, Some(&ram_text(bytes)));
 }
 
-fn reading(w: &WebviewWindow, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool) {
+fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool) {
     let Some(pid) = renderer(w) else {
         return (None, false);
     };
@@ -92,10 +75,9 @@ fn reading(w: &WebviewWindow, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u
 
 pub fn refresh(app: &AppHandle) {
     let mut seen = HashMap::new();
-    for w in app.webview_windows().into_values() {
+    for w in app.webviews().into_values() {
         let (bytes, _) = reading(&w, &mut seen);
         update_label(&w, bytes);
-        crate::picker::decorate(&w);
     }
     if app.state::<crate::policy::State>().lock().unwrap().status {
         let total = seen.values().flatten().copied().reduce(|a, b| a + b);
@@ -110,7 +92,7 @@ pub struct Sample {
 }
 
 pub fn sample(app: &AppHandle) -> Sample {
-    let mut windows: Vec<_> = app.webview_windows().into_values().collect();
+    let mut windows: Vec<_> = app.webviews().into_values().collect();
     windows.sort_by_key(|w| w.label().to_string());
     let mut seen = HashMap::new();
     let mut rows = vec![];

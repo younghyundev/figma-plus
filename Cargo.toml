@@ -1,6 +1,6 @@
 [package]
 name = "figma-plus"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 
 [build-dependencies]
@@ -8,7 +8,7 @@ cc = "1"
 tauri-build = "2"
 
 [dependencies]
-tauri = "2"
+tauri = {version="2", features=["unstable"]}
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString","std"] }
 libc = "0.2"
