@@ -164,7 +164,9 @@ impl Tab {
             .get_mut(&self.id)
             .ok_or(tauri::Error::WebviewNotFound)?
             .page = Page::Live(view.label().into());
-        desktop::update(self, Some("—"));
+        if !crate::preload::hidden(self) {
+            desktop::update(self, Some("—"));
+        }
         Ok(view)
     }
     pub fn sleep(&self, expected: &Url) -> tauri::Result<bool> {

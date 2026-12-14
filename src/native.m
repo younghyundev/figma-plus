@@ -235,3 +235,22 @@ int fp_review(FPReviewRow *rows, NSUInteger count, int test) {
     for (NSUInteger i=0; i<count; ++i) rows[i].selected = ui.checks[i].state == NSControlStateValueOn;
     return 1;
 }
+
+// The handler and Rust's periodic check both run on the main queue.
+int fp_memory_pressure(void) {
+    static dispatch_source_t monitor;
+    static int pressure;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        monitor = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
+            DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN |
+            DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
+        if (!monitor) { pressure = 1; return; }
+        dispatch_source_set_event_handler(monitor, ^{
+            pressure = (dispatch_source_get_data(monitor) &
+                (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+        });
+        dispatch_resume(monitor);
+    });
+    return pressure;
+}

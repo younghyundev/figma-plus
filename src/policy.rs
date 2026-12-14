@@ -166,7 +166,7 @@ pub fn toggle_status(app: &AppHandle) {
     let enabled = p.status;
     drop(p);
     if enabled {
-        memory::refresh(app)
+        memory::refresh(app);
     } else {
         picker::status(None)
     }

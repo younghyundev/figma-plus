@@ -46,7 +46,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
-const NEW_FILE: &str = "https://www.figma.com/desktop_new_tab";
+pub(crate) const NEW_FILE: &str = "https://www.figma.com/desktop_new_tab";
 
 pub fn is_new_file(url: &Url) -> bool {
     allowed(url) && url.path().trim_end_matches('/') == "/desktop_new_tab"
@@ -63,7 +63,12 @@ pub fn new_file(source: &Tab) -> tauri::Result<()> {
     {
         return strip::select(&existing);
     }
-    let page = crate::build_tab(&host, Url::parse(NEW_FILE).unwrap(), false, private, false)?;
+    let page = if let Some(ready) = crate::preload::take(source) {
+        strip::register(&ready, false)?;
+        ready
+    } else {
+        crate::build_tab(&host, Url::parse(NEW_FILE).unwrap(), false, private, false)?
+    };
     page.set_title("New file")
 }
 

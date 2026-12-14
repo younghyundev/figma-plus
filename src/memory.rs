@@ -79,7 +79,7 @@ fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool)
     (*seen.entry(pid).or_insert_with(|| footprint(pid)), shared)
 }
 
-pub fn refresh(app: &AppHandle) {
+pub fn refresh(app: &AppHandle) -> u64 {
     let mut seen = HashMap::new();
     for w in Tab::all(app) {
         if w.sleeping() {
@@ -88,10 +88,14 @@ pub fn refresh(app: &AppHandle) {
         let (bytes, _) = reading(&w, &mut seen);
         update_label(&w, bytes);
     }
+    if let Some(page) = crate::preload::parked(app) {
+        reading(&page, &mut seen);
+    }
     if app.state::<crate::policy::State>().lock().unwrap().status {
         let total = seen.values().flatten().copied().reduce(|a, b| a + b);
         crate::picker::status(Some(&ram_text(total)));
     }
+    seen.values().flatten().sum()
 }
 
 pub struct Sample {
@@ -124,6 +128,15 @@ pub fn sample(app: &AppHandle) -> Sample {
             None => "Unavailable".to_owned(),
         };
         rows.push(format!("{value}  ·  {name}"));
+    }
+    if let Some(page) = crate::preload::parked(app) {
+        let (bytes, shared) = reading(&page, &mut seen);
+        let suffix = if shared { " (shared)" } else { "" };
+        rows.push(format!(
+            "{}{}  ·  New file (preloaded)",
+            ram_text(bytes),
+            suffix
+        ));
     }
     Sample {
         bytes: seen.values().flatten().sum(),

@@ -146,6 +146,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
             }
         }
         WindowEvent::Destroyed => {
+            crate::preload::destroyed(&app, &id);
             let state = app.state::<State>();
             let mut model = state.lock().unwrap();
             if let Some(g) = model.groups.remove(&id) {

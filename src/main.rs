@@ -16,6 +16,7 @@ mod links;
 mod memory;
 mod picker;
 mod policy;
+mod preload;
 mod session;
 mod tabs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,6 +66,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
     let label = format!("view-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let host = tab.window();
     let handle = tab.app_handle().clone();
+    let parked = preload::hidden(tab);
     let home = strip::is_home(tab.label());
     let source = tab.label().to_owned();
     let title_target = source.clone();
@@ -79,6 +81,9 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             else {
                 return;
             };
+            if preload::hidden(&origin) {
+                return;
+            }
             if let Some(existing) = picker::existing(&app, &url) {
                 let _ = strip::select(&existing);
             } else if build_tab(&origin.window(), url, probe, private, false).is_err() {
@@ -96,7 +101,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             }
         "#)
         .incognito(private)
-        .focused(true)
+        .focused(!parked)
         .on_navigation(move |url| {
             if home && session::document(url).is_some() {
                 navigate(url.clone());
@@ -121,7 +126,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
         .on_document_title_changed(move |win, title| {
             // A title notification queued by a released view must not recreate its cell.
             let Some(tab) = Tab::get(win.app_handle(), &title_target) else { return };
-            if !tab.view().is_ok_and(|v| v.label() == win.label()) {
+            if preload::hidden(&tab) || !tab.view().is_ok_and(|v| v.label() == win.label()) {
                 return;
             }
             if !title.starts_with("canvas-probe-") {
@@ -153,7 +158,14 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
         });
     host.add_child(
         builder,
-        tauri::LogicalPosition::new(0., strip::HEIGHT),
+        tauri::LogicalPosition::new(
+            0.,
+            if parked {
+                -strip::size(&host)?.height
+            } else {
+                strip::HEIGHT
+            },
+        ),
         strip::size(&host)?,
     )
 }
@@ -185,6 +197,7 @@ fn main() {
         .manage(strip::State::default())
         .manage(tab::Registry::default())
         .manage(policy::State::default())
+        .manage(preload::State::default())
         .menu(tabs::menu)
         .on_menu_event(|app, event| {
             if tabs::action(app, event.id().as_ref()).is_err() {
@@ -212,7 +225,7 @@ fn main() {
                     .unwrap();
                 std::thread::spawn(move || {
                     let (check, result) = std::sync::mpsc::channel();
-                    for step in 0..5 {
+                    for step in 0..8 {
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
@@ -220,6 +233,7 @@ fn main() {
                         let inactive = background.clone();
                         handle
                             .run_on_main_thread(move || {
+                                if step > 4 { preload::smoke(&app,step).unwrap(); return; }
                                 // Check in the same event turn, before an outside click
                                 // or Escape can legitimately dismiss the popover.
                                 if step == 0 {
@@ -304,6 +318,7 @@ fn main() {
                                     result.count,
                                     result.bytes >> 20
                                 );
+                                if step==4 { preload::smoke(&app,step).unwrap(); }
                             })
                             .unwrap();
                     }
@@ -357,7 +372,8 @@ fn main() {
                     if handle
                         .run_on_main_thread(move || {
                             policy::run_scheduled(&app);
-                            memory::refresh(&app);
+                            let used=memory::refresh(&app);
+                            preload::tick(&app,used);
                             if tick == 0 || tick == 3 {
                                 tabs::snapshot(&app);
                             }

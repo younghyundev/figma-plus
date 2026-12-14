@@ -89,7 +89,9 @@ fn run(app: &AppHandle) -> tauri::Result<()> {
         let handle = app.clone();
         let views = tabs.clone();
         let (refresh, reselect, switch, focused) = main_thread(app, move || {
-            let refresh = median_us(|| memory::refresh(&handle));
+            let refresh = median_us(|| {
+                memory::refresh(&handle);
+            });
             let reselect = median_us(|| strip::select(views.last().unwrap()).unwrap());
             let focused = views.last().unwrap().window().is_focused().unwrap();
             let switch = if views.len() > 1 {
