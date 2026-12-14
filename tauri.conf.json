@@ -1,0 +1,7 @@
+{
+  "productName": "Canvas Preview",
+  "identifier": "dev.younghyun.canvaspreview",
+  "build": { "frontendDist": "assets" },
+  "app": { "windows": [], "security": { "capabilities": [] } },
+  "bundle": { "targets": ["app"], "active": true, "icon": ["assets/icon.png"] }
+}
