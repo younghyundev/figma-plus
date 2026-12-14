@@ -46,6 +46,27 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
+const NEW_FILE: &str = "https://www.figma.com/desktop_new_tab";
+
+pub fn is_new_file(url: &Url) -> bool {
+    allowed(url) && url.path().trim_end_matches('/') == "/desktop_new_tab"
+}
+
+// Keep the chooser local to its window. Once it navigates into an editor it
+// is an ordinary document tab and must never be reused for the next click.
+pub fn new_file(source: &Tab) -> tauri::Result<()> {
+    let host = source.window();
+    let private = source.private();
+    if let Some(existing) = Tab::all(source.app_handle())
+        .into_iter()
+        .find(|w| w.window().label() == host.label() && w.private() == private && w.new_file_page())
+    {
+        return strip::select(&existing);
+    }
+    let page = crate::build_tab(&host, Url::parse(NEW_FILE).unwrap(), false, private, false)?;
+    page.set_title("New file")
+}
+
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     if id == "review" {
         policy::review::show(app);
@@ -77,23 +98,22 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     if matches!(id, "reopen" | "pin" | "memory" | "budget" | "sleep") {
         return policy::action(app, current, id);
     }
-    if matches!(id, "new-tab" | "paste-link") {
-        let url = if id == "new-tab" {
-            Url::parse(HOME).unwrap()
-        } else {
-            // Read plain text only on the user's explicit menu action.
-            let text =
-                NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
-            let Some(link) = text
-                .and_then(|s| Url::parse(s.to_string().trim()).ok())
-                .filter(allowed)
-            else {
-                objc2_app_kit::NSBeep();
-                return Ok(());
-            };
-            link
+    if id == "new-tab" {
+        if let Some(w) = current {
+            new_file(&w)?;
+        }
+    } else if id == "paste-link" {
+        // Read plain text only on the user's explicit menu action.
+        let text =
+            NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString });
+        let Some(link) = text
+            .and_then(|s| Url::parse(s.to_string().trim()).ok())
+            .filter(allowed)
+        else {
+            objc2_app_kit::NSBeep();
+            return Ok(());
         };
-        open(app, url, false, false)?;
+        open(app, link, false, false)?;
     } else if let Some(w) = current {
         match id {
             "next-tab" => strip::cycle(app, 1)?,
@@ -135,6 +155,7 @@ pub fn snapshot(app: &AppHandle) {
         return;
     }
     let mut windows: Vec<_> = Tab::all(app);
+    windows.retain(|w| !w.new_file_page());
     if windows.is_empty() {
         return;
     }
@@ -203,6 +224,15 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     assert_eq!(strip::order(app), [a.label(), b.label()]);
     assert!(!a.selected() && b.selected());
     eprintln!("Live tab detach and rejoin OK");
+    new_file(&b)?;
+    let chooser = strip::active(app).unwrap();
+    assert!(chooser.private() && chooser.new_file_page());
+    assert_ne!(chooser.label(), b.label());
+    action(app, "new-tab")?;
+    assert_eq!(strip::active(app).unwrap().label(), chooser.label());
+    assert_eq!(app.webviews().len(), 3);
+    strip::close(&chooser)?;
+    eprintln!("New file button and shortcut reuse the same private chooser OK");
     strip::select(&a)?;
     assert!(crate::picker::background(&a, true));
     assert!(!crate::picker::background(&b, false));
@@ -267,4 +297,23 @@ pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<(
     assert_eq!(app.webviews().len(), 1);
     eprintln!("Deep sleep released the view, preserving the link, order and title");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn new_file_is_distinct_from_home_and_editors() {
+        for address in [NEW_FILE, "https://www.figma.com/desktop_new_tab?team_id=12"] {
+            assert!(is_new_file(&Url::parse(address).unwrap()));
+        }
+        for address in [
+            HOME,
+            "https://www.figma.com/design/desktop_new_tab",
+            "https://example.org/desktop_new_tab",
+            "https://www.figma.com/desktop_new_tab/other",
+        ] {
+            assert!(!is_new_file(&Url::parse(address).unwrap()));
+        }
+    }
 }

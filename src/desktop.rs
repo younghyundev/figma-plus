@@ -104,11 +104,13 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
         }
     } else if matches!(cmd, "files" | "home") {
         home(w)?;
+    } else if cmd == "new-tab" {
+        tabs::new_file(w)?;
     } else if cmd == "overview" {
         overview(w)?;
     } else if matches!(
         cmd,
-        "memory" | "reopen" | "close-tab" | "back" | "forward" | "find" | "new-tab" | "paste-link"
+        "memory" | "reopen" | "close-tab" | "back" | "forward" | "find" | "paste-link"
     ) {
         tabs::action(app, cmd)?;
     }

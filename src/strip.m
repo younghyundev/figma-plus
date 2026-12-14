@@ -150,7 +150,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     _cells=[NSMutableArray new];
     _home=control(@"house",localized(@"Home   ⌘⇧H",@"홈   ⌘⇧H"),self,@selector(run:));
     _home.identifier=@"home";
-    _plus=control(@"plus",@"New tab   ⌘T",self,@selector(run:));
+    _plus=control(@"plus",localized(@"New file   ⌘T",@"새 파일   ⌘T"),self,@selector(run:));
     _plus.identifier=@"new-tab";
     _options=control(@"chevron.down",@"Tab options",self,@selector(optionsMenu:));
     _scroll=[FPTabScroller new];

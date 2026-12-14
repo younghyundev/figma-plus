@@ -14,6 +14,7 @@ pub type Registry = Mutex<HashMap<String, Record>>;
 pub struct Record {
     host: String,
     private: bool,
+    from_new_file: bool,
     page: Page,
 }
 enum Page {
@@ -40,6 +41,7 @@ impl Tab {
             Record {
                 host: host.label().into(),
                 private,
+                from_new_file: crate::tabs::is_new_file(&url),
                 page: Page::Sleeping(url),
             },
         );
@@ -87,6 +89,28 @@ impl Tab {
     }
     pub fn forget(app: &AppHandle, id: &str) {
         app.state::<Registry>().lock().unwrap().remove(id);
+    }
+    pub fn private(&self) -> bool {
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .is_none_or(|r| r.private)
+    }
+    pub fn new_file_page(&self) -> bool {
+        // WebKit can still report about:blank between the click and the first navigation.
+        let started_here = self
+            .host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .is_some_and(|r| r.from_new_file);
+        started_here
+            && self.url().map_or(true, |url| {
+                url.as_str() == "about:blank" || crate::tabs::is_new_file(&url)
+            })
     }
     pub fn sleeping(&self) -> bool {
         self.host
