@@ -15,11 +15,18 @@ static NSString *localized(NSString *en,NSString *ko) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
 }
 
+@interface FPStrip (HomeMenu)
+- (NSMenu *)homeMenu;
+@end
 @interface FPControl : NSButton
 @property(strong) NSTrackingArea *area;
 @property BOOL over;
 @end
 @implementation FPControl
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+    if ([self.identifier isEqual:@"home"]) return [(FPStrip *)self.target homeMenu];
+    return [super menuForEvent:event];
+}
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_area) [self removeTrackingArea:_area];
@@ -149,14 +156,14 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
 @property(strong) NSScrollView *scroll;
 @property(strong) NSMutableArray<FPCell *> *cells;
 @property(copy) NSString *active;
-@property(copy) NSString *homeRAM;
+@property(copy) NSString *homeRAM,*homeKey;
 @property BOOL reveal;
 @end
 @implementation FPStrip
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
     _cells=[NSMutableArray new];
-    _home=control(@"house",localized(@"Home   ⌘⇧H",@"홈   ⌘⇧H"),self,@selector(run:));
+    _home=control(@"house",localized(@"Home   ⌘O",@"홈   ⌘O"),self,@selector(run:));
     _home.identifier=@"home";
     _plus=control(@"plus",localized(@"New file   ⌘T",@"새 파일   ⌘T"),self,@selector(run:));
     _plus.identifier=@"new-tab";
@@ -191,6 +198,7 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     return nil;
 }
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)down {
+    if (!self.invoke) return;
     self.invoke(cell.identifier);
     NSPoint start=down.locationInWindow;
     BOOL outside=NO, dragging=NO;
@@ -256,11 +264,33 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     [self alignLights];
     dispatch_async(dispatch_get_main_queue(), ^{ [self alignLights]; });
 }
-- (void)run:(NSButton *)button {self.invoke(button.identifier);}
-- (void)menuAction:(NSMenuItem *)item {self.invoke(item.representedObject);}
+- (void)run:(NSButton *)button {if (self.invoke) self.invoke(button.identifier);}
+- (void)menuAction:(NSMenuItem *)item {if (self.invoke) self.invoke(item.representedObject);}
 - (void)add:(NSMenu *)menu text:(NSString *)title command:(NSString *)command {
     NSMenuItem *item=[menu addItemWithTitle:title action:@selector(menuAction:) keyEquivalent:@""];
     item.target=self; item.representedObject=command;
+}
+// Bit values mirror desktop::menu_flags, queried at menu-open time.
+enum { FPShare=1, FPLive=2 };
+- (void)addCopy:(NSMenu *)menu command:(NSString *)command {
+    [self add:menu text:localized(@"Copy Link",@"링크 복사") command:command];
+    menu.itemArray.lastObject.keyEquivalent=@"l";
+    menu.itemArray.lastObject.keyEquivalentModifierMask=NSEventModifierFlagCommand;
+}
+- (NSMenu *)homeMenu {
+    NSMenu *menu=[NSMenu new];
+    int flags=!self.homeKey ? FPShare|FPLive : self.flags ? self.flags(self.homeKey.UTF8String) : 0;
+    if (flags & FPShare) {
+        [self addCopy:menu command:@"copy-home"];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    if (flags & FPLive) {
+        [self add:menu text:localized(@"Reload",@"다시 로드")
+            command:self.homeKey ? [@"reload/" stringByAppendingString:self.homeKey] : @"reload-home"];
+        [menu addItem:NSMenuItem.separatorItem];
+    }
+    [self add:menu text:localized(@"Close Other Tabs",@"다른 탭 닫기") command:@"close-all"];
+    return menu;
 }
 - (NSMenu *)menuForTab:(FPCell *)tab {
     NSMenu *menu=[NSMenu new];
@@ -284,7 +314,43 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     if (![tab.ram isEqual:@"⚠"]) [self add:menu text:sleepAction command:[@"sleep/" stringByAppendingString:tab.key]];
     [self add:menu text:localized(@"Reopen Closed Tab",@"닫은 탭 다시 열기") command:@"reopen"];
     [self add:menu text:localized(@"Close Tab",@"탭 닫기") command:tab.closeButton.identifier];
+
+    [menu addItem:NSMenuItem.separatorItem];
+    int flags=self.flags ? self.flags(tab.key.UTF8String) : 0;
+    if (flags & FPShare) [self addCopy:menu command:[@"copy/" stringByAppendingString:tab.key]];
+    if (flags & FPLive) [self add:menu text:localized(@"Reload",@"다시 로드")
+        command:[@"reload/" stringByAppendingString:tab.key]];
+    if (flags & FPShare) [self add:menu text:localized(@"Open in Browser",@"브라우저에서 열기")
+        command:[@"browser/" stringByAppendingString:tab.key]];
+    if (flags & (FPShare|FPLive)) [menu addItem:NSMenuItem.separatorItem];
+    [self add:menu text:localized(@"Close Other Tabs",@"다른 탭 닫기") command:[@"others/" stringByAppendingString:tab.key]];
+    [self add:menu text:localized(@"Close All Tabs",@"모든 탭 닫기") command:@"close-all"];
     return menu;
+}
+- (NSArray *)commands:(NSMenu *)menu {
+    NSMutableArray *commands=[NSMutableArray new];
+    for (NSMenuItem *item in menu.itemArray) {
+        NSString *op=[item.representedObject componentsSeparatedByString:@"/"].firstObject;
+        [commands addObject:item.separatorItem ? @"-" : op ?: @""];
+    }
+    return commands;
+}
+- (BOOL)checkMenus {
+    FPCell *tab=[self lookup:self.active];
+    if (!tab) return NO;
+    NSMenu *menu=[self menuForTab:tab];
+    NSMenu *home=[self homeMenu];
+    NSMutableArray *expected=[@[@"pin",@"detach"] mutableCopy];
+    for (NSWindow *window in NSApp.windows) {
+        if ([self otherStrip:window]) [expected addObject:@"join"];
+    }
+    if (![expected containsObject:@"join"]) return NO;
+    [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"reload",
+        @"browser",@"-",@"others",@"close-all"]];
+    return [[self commands:menu] isEqual:expected] &&
+        [[self commands:home] isEqual:@[@"copy-home",@"-",@"reload",@"-",@"close-all"]] &&
+        [[menu itemAtIndex:[expected indexOfObject:@"copy"]].keyEquivalent isEqual:@"l"] &&
+        [[home itemAtIndex:0].keyEquivalent isEqual:@"l"];
 }
 - (void)optionsMenu:(NSButton *)button {
     NSMenu *menu=[NSMenu new];
@@ -295,8 +361,8 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
         menu.itemArray.lastObject.state=cell.selectedTab ? NSControlStateValueOn : NSControlStateValueOff;
     }
     [menu addItem:NSMenuItem.separatorItem];
-    [self add:menu text:@"Back    ⌘[" command:@"back"];
-    [self add:menu text:@"Forward    ⌘]" command:@"forward"];
+    [self add:menu text:@"Back" command:@"back"];
+    [self add:menu text:@"Forward" command:@"forward"];
     [self add:menu text:@"Open Copied Link    ⌘⇧O" command:@"paste-link"];
     [self add:menu text:@"Reopen Closed Tab    ⌘⇧T" command:@"reopen"];
     [self add:menu text:@"Tab Memory    ⌘⇧M" command:@"memory"];
@@ -311,12 +377,13 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     BOOL home=[key hasPrefix:@"home-"];
     FPCell *c=[self lookup:key];
     if (home) {
+        self.homeKey=key;
         if (ram) self.homeRAM=ram;
         if (@available(macOS 11,*)) {
             NSString *symbol=[self.homeRAM isEqual:@"⚠"] ? @"exclamationmark.triangle" : @"house";
             self.home.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
         }
-        self.home.toolTip=[NSString stringWithFormat:@"%@   ⌘⇧H  ·  %@",localized(@"Home",@"홈"),self.homeRAM ?: @"—"];
+        self.home.toolTip=[NSString stringWithFormat:@"%@   ⌘O  ·  %@",localized(@"Home",@"홈"),self.homeRAM ?: @"—"];
     } else if (!c) {
         c=[FPCell new]; c.key=key; c.ram=@"—"; c.bordered=NO;
         c.target=self; c.action=@selector(run:);

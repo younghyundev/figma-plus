@@ -15,6 +15,7 @@ extern "C" {
     fn fp_install(
         window: *mut c_void,
         source: *const c_char,
+        flags: extern "C" fn(*const c_char) -> i32,
         action: extern "C" fn(*const c_char, *const c_char),
     );
     fn fp_update(
@@ -27,6 +28,11 @@ extern "C" {
     );
     fn fp_remove(window: *mut c_void, id: *const c_char);
     fn fp_check_strip(window: *mut c_void, count: usize, measured: usize) -> i32;
+    fn fp_cascade(window: *mut c_void, source: *mut c_void);
+    fn fp_activate();
+    fn fp_share(url: *const c_char, browser: i32) -> i32;
+    fn fp_reload(web: *mut c_void);
+    fn fp_check_menus(window: *mut c_void) -> i32;
     fn fp_history(web: *mut c_void, forward: i32);
     fn fp_begin_home(window: *mut c_void) -> i32;
     fn fp_row(window: *mut c_void, group: i32, title: *const c_char, key: *const c_char);
@@ -46,12 +52,58 @@ pub fn history(w: &Tab, forward: bool) -> tauri::Result<()> {
         .with_webview(move |web| unsafe { fp_history(web.inner().cast(), forward.into()) })
 }
 
+pub fn cascade(window: &tauri::Window, source: &tauri::Window) {
+    if let (Ok(raw), Ok(parent)) = (window.ns_window(), source.ns_window()) {
+        // Main thread only. Neither window escapes the call.
+        unsafe { fp_cascade(raw, parent) }
+    }
+}
+
+pub fn activate() {
+    // New windows are created on the main thread.
+    unsafe { fp_activate() }
+}
+
 pub fn install(w: &tauri::Window) -> tauri::Result<()> {
     APP.get_or_init(|| w.app_handle().clone());
     let id = CString::new(w.label()).unwrap();
     // AppKit retains the controller and copies the label before returning.
-    unsafe { fp_install(w.ns_window()?, id.as_ptr(), dispatch) }
+    unsafe { fp_install(w.ns_window()?, id.as_ptr(), menu_flags, dispatch) }
     Ok(())
+}
+
+// AppKit lends the label while building the menu on the main thread.
+extern "C" fn menu_flags(label: *const c_char) -> i32 {
+    if label.is_null() {
+        return 0;
+    }
+    let Some(app) = APP.get() else { return 0 };
+    let Ok(id) = (unsafe { CStr::from_ptr(label) }).to_str() else {
+        return 0;
+    };
+    let Some(tab) = Tab::get(app, id) else {
+        return 0;
+    };
+    let share = tab
+        .url()
+        .ok()
+        .and_then(|url| tabs::share_link(url, false))
+        .is_some();
+    i32::from(share) | (i32::from(tab.view().is_ok()) << 1)
+}
+
+fn share(tab: Option<&Tab>, browser: bool) {
+    let url = match tab {
+        Some(tab) => tab.url().ok(),
+        None => crate::Url::parse(HOME).ok(),
+    };
+    if let Some(url) = url.and_then(|url| tabs::share_link(url, browser)) {
+        let text = CString::new(url.as_str()).unwrap();
+        // AppKit copies the URL synchronously on this explicit menu action.
+        if unsafe { fp_share(text.as_ptr(), browser.into()) } == 0 {
+            objc2_app_kit::NSBeep();
+        }
+    }
 }
 
 extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
@@ -62,7 +114,13 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     // Commands and labels originate from native buttons, never from page content.
     let source = unsafe { CStr::from_ptr(source) }.to_string_lossy();
     let command = unsafe { CStr::from_ptr(command) }.to_string_lossy();
-    if let Some(w) = Tab::get(app, &source).or_else(|| strip::active(app)) {
+    if command == "new-window" {
+        if tabs::action(app, &command).is_err() {
+            objc2_app_kit::NSBeep();
+        }
+        return;
+    }
+    if let Some(w) = strip::menu_source(app, &source) {
         if action(&w, &command).is_err() {
             objc2_app_kit::NSBeep()
         }
@@ -71,7 +129,40 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
 
 fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let app = w.app_handle();
-    if cmd == "reload-crashed" && w.selected() && w.crashed() {
+    let host = w.window();
+    let menu_tab =
+        |label: &str| Tab::get(app, label).filter(|tab| strip::in_menu_window(host.label(), tab));
+    if matches!(cmd, "copy-home" | "close-all" | "reload-home") {
+        let home = Tab::get(app, &format!("home-{}", host.label()));
+        if home
+            .as_ref()
+            .is_some_and(|tab| !strip::in_menu_window(host.label(), tab))
+        {
+            return Ok(());
+        }
+        match cmd {
+            "copy-home" => share(home.as_ref(), false),
+            "close-all" => strip::close_others(&crate::show_home(&host, w.private())?)?,
+            "reload-home" if home.is_none() => {
+                crate::show_home(&host, w.private())?;
+            }
+            _ => (),
+        }
+    } else if let Some((op, label)) = cmd
+        .split_once('/')
+        .filter(|(op, _)| matches!(*op, "copy" | "browser" | "reload" | "others"))
+    {
+        if let Some(target) = menu_tab(label) {
+            match op {
+                "others" => strip::close_others(&target)?,
+                // WKWebView is borrowed only during this main-thread callback.
+                "reload" => target
+                    .view()?
+                    .with_webview(|web| unsafe { fp_reload(web.inner().cast()) })?,
+                _ => share(Some(&target), op == "browser"),
+            }
+        }
+    } else if cmd == "reload-crashed" && w.selected() && w.crashed() {
         w.wake(false)?;
         strip::select(w)?;
     } else if cmd == "close-crashed" && w.selected() && w.crashed() {
@@ -81,23 +172,23 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             strip::reorder(w, id, index);
         }
     } else if let Some(label) = cmd.strip_prefix("detach/") {
-        if let Some(target) = Tab::get(app, label) {
+        if let Some(target) = menu_tab(label) {
             strip::transfer(&target, None)?;
         }
     } else if let Some((label, dest)) = cmd.strip_prefix("join/").and_then(|s| s.split_once('/')) {
-        if let Some(target) = Tab::get(app, label) {
+        if let Some(target) = menu_tab(label) {
             strip::transfer(&target, Some(dest))?;
         }
     } else if let Some(label) = cmd.strip_prefix("close/") {
-        if let Some(target) = Tab::get(app, label) {
+        if let Some(target) = menu_tab(label) {
             strip::close(&target)?;
         }
     } else if let Some(label) = cmd.strip_prefix("sleep/") {
-        if let Some(target) = Tab::get(app, label) {
+        if let Some(target) = menu_tab(label) {
             policy::sleep_document(&target);
         }
     } else if let Some(label) = cmd.strip_prefix("pin/") {
-        if let Some(target) = Tab::get(app, label) {
+        if let Some(target) = menu_tab(label) {
             policy::pin(&target, !policy::pinned(app, label));
         }
     } else if let Some(label) = cmd.strip_prefix("switch/") {
@@ -146,7 +237,7 @@ fn group(raw: *mut c_void, kind: i32, rows: Vec<(String, String)>) {
 }
 
 pub fn home(w: &Tab) -> tauri::Result<()> {
-    crate::show_home(&w.window(), false).map(|_| ())
+    crate::show_home(&w.window(), w.private()).map(|_| ())
 }
 
 pub fn overview(w: &Tab) -> tauri::Result<()> {
@@ -330,6 +421,34 @@ impl CrashSmoke {
                     assert_eq!(unsafe { fp_check_crash(raw) }, 0);
                     eprintln!("Crash screen, explicit reload and tab order OK");
                 }
+            }
+            11 => {
+                let home = strip::new_window(app, true)?;
+                let host = home.window();
+                assert!(home.private() && home.selected() && strip::is_home(home.label()));
+                assert!(host.is_visible()? && host.label() != tab.window().label());
+                let add = || {
+                    crate::build_tab(&host, crate::Url::parse(HOME).unwrap(), false, true, false)
+                };
+                let pin = add()?;
+                policy::pin(&pin, true);
+                let keep = add()?;
+                let other = add()?;
+                action(&other, &format!("others/{}", keep.label()))?;
+                assert!(keep.selected() && Tab::get(app, other.label()).is_none());
+                assert_eq!(strip::order(app), [pin.label(), keep.label()]);
+                assert!(Tab::get(app, home.label()).is_some());
+            }
+            12 => {
+                assert_ne!(unsafe { fp_check_menus(tab.window().ns_window()?) }, 0);
+                action(&tab, "close-all")?;
+                let home = strip::active(app).unwrap();
+                assert!(home.private() && strip::is_home(home.label()) && home.selected());
+                let remaining = strip::order(app);
+                assert_eq!(remaining.len(), 1);
+                assert!(policy::pinned(app, &remaining[0]));
+                assert!(Tab::get(app, tab.label()).is_none());
+                eprintln!("Private window, tab menus and bulk close OK");
             }
             _ => (),
         }
