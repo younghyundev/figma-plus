@@ -12,6 +12,7 @@ fn allowed(url: &Url) -> bool {
 
 mod bench;
 mod desktop;
+mod export;
 mod links;
 mod memory;
 mod picker;
@@ -92,6 +93,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
         });
     };
     let navigate = open_document.clone();
+    let owner = tab.label().to_owned();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         // Set Figma's per-tab opt-out before its desktop handoff check, including
         // after restoring a sleeping WebView. Leave account preferences untouched.
@@ -101,6 +103,8 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             }
         "#)
         .incognito(private)
+        .disable_drag_drop_handler()
+        .on_download(move |view, event| export::handle(&owner, &view, event))
         .focused(!parked)
         .on_navigation(move |url| {
             if home && session::document(url).is_some() {
@@ -191,6 +195,7 @@ fn main() {
     let mut ready = false;
     tauri::Builder::default()
         .manage(strip::State::default())
+        .on_web_content_process_terminate(Tab::terminated)
         .manage(tab::Registry::default())
         .manage(policy::State::default())
         .manage(preload::State::default())
@@ -202,6 +207,9 @@ fn main() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            app.manage(export::Downloads::default());
+            app.manage(export::Smoke::new(smoke)?);
+            if !smoke && !probe && !bench { export::cleanup(); }
             strip::create(&handle)?;
             if bench {
                 bench::start(handle);
@@ -221,7 +229,9 @@ fn main() {
                     .unwrap();
                 std::thread::spawn(move || {
                     let (check, result) = std::sync::mpsc::channel();
-                    for step in 0..8 {
+                    let mut smoke_test = desktop::CrashSmoke::default();
+                    for step in 0..11 {
+                        let (done, next) = std::sync::mpsc::channel();
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
                         let app = handle.clone();
@@ -229,7 +239,12 @@ fn main() {
                         let inactive = background.clone();
                         handle
                             .run_on_main_thread(move || {
-                                if step > 4 { preload::smoke(&app,step).unwrap(); return; }
+                                if step > 4 {
+                                    if step <= 7 { preload::smoke(&app,step).unwrap(); }
+                                    smoke_test.step(&app, step).unwrap();
+                                    done.send(smoke_test).unwrap();
+                                    return;
+                                }
                                 // Check in the same event turn, before an outside click
                                 // or Escape can legitimately dismiss the popover.
                                 if step == 0 {
@@ -315,8 +330,14 @@ fn main() {
                                     result.bytes >> 20
                                 );
                                 if step==4 { preload::smoke(&app,step).unwrap(); }
+                                done.send(smoke_test).unwrap();
                             })
                             .unwrap();
+                        // A failed main-thread assertion already reports the cause.
+                        let Ok(updated) = next.recv() else {
+                            return;
+                        };
+                        smoke_test = updated;
                     }
                     let ok = result
                         .recv_timeout(std::time::Duration::from_secs(5))

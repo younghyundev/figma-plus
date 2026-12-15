@@ -15,6 +15,8 @@ const MIN_IDLE: Duration = Duration::from_secs(30 * 60);
 
 fn document(w: &Tab) -> Option<Url> {
     if w.sleeping()
+        || w.crashed()
+        || w.downloading()
         || strip::is_home(w.label())
         || w.selected()
         || pinned(w.app_handle(), w.label())
@@ -70,7 +72,7 @@ fn collect(app: &AppHandle) -> Vec<Candidate> {
     let mut counts = HashMap::new();
     let tabs: Vec<_> = Tab::all(app)
         .into_iter()
-        .filter(|w| !w.sleeping())
+        .filter(|w| !w.sleeping() && !w.crashed())
         .map(|w| {
             let pid = memory::renderer(&w);
             if let Some(key) = pid {

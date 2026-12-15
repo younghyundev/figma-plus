@@ -82,7 +82,7 @@ fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool)
 pub fn refresh(app: &AppHandle) -> u64 {
     let mut seen = HashMap::new();
     for w in Tab::all(app) {
-        if w.sleeping() {
+        if w.sleeping() || w.crashed() {
             continue;
         }
         let (bytes, _) = reading(&w, &mut seen);
@@ -116,6 +116,10 @@ pub fn sample(app: &AppHandle) -> Sample {
             .chars()
             .take(35)
             .collect::<String>();
+        if w.crashed() {
+            rows.push(format!("⚠  ·  {name}"));
+            continue;
+        }
         if w.sleeping() {
             rows.push(format!("Deep sleep  ·  {name}"));
             continue;

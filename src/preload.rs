@@ -43,7 +43,7 @@ pub fn destroyed(app: &AppHandle, host: &str) {
     }
 }
 
-fn discard(app: &AppHandle, delay: u64) {
+pub fn discard(app: &AppHandle, delay: u64) {
     if let Some(w) = parked(app) {
         if let Ok(view) = w.view() {
             if view.close().is_err() {

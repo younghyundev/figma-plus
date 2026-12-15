@@ -19,6 +19,7 @@ static NSString *local(NSString *en, NSString *ko) {
 @property(strong) NSVisualEffectView *home;
 @property(strong) id outsideClick;
 @property(strong) NSStackView *list;
+@property(strong) NSStackView *crash;
 @end
 
 @implementation FPDesktop
@@ -229,4 +230,102 @@ void fp_install_service(int (*openLink)(const char *)) {
     provider=[FPLinkService new];
     provider.openLink=openLink;
     NSApp.servicesProvider=provider;
+}
+
+char *fp_uuid(void) {
+    return strdup(NSUUID.UUID.UUIDString.UTF8String);
+}
+
+// Always leave the WKDownloadDelegate stack before presenting any sheets.
+void fp_later(void *context, void (*run)(void *)) {
+    dispatch_async(dispatch_get_main_queue(), ^{ run(context); });
+}
+
+// Main queue only. A closed parent may never deliver the panel completion.
+static NSMutableDictionary<NSNumber *, void (^)(void)> *cancelSaves;
+
+void fp_cancel_save(uint64_t ticket) {
+    void (^cancel)(void)=cancelSaves[@(ticket)];
+    if (cancel) cancel();
+}
+
+void fp_save(uint64_t ticket, void *raw, const char *directory, const char *name,
+             void *context, void (*reply)(void *, const char *)) {
+    NSWindow *window=(__bridge NSWindow *)raw;
+    NSSavePanel *panel=NSSavePanel.savePanel;
+    panel.directoryURL=[NSURL fileURLWithPath:[NSString stringWithUTF8String:directory] isDirectory:YES];
+    panel.nameFieldStringValue=[NSString stringWithUTF8String:name];
+    panel.canCreateDirectories=YES;
+    panel.extensionHidden=NO;
+    if (!cancelSaves) cancelSaves=[NSMutableDictionary new];
+    // Only the first completion may consume the Rust box, even if cancel reenters.
+    __weak NSSavePanel *weakPanel=panel;
+    void (^finish)(NSModalResponse)=^(NSModalResponse result) {
+        if (!cancelSaves[@(ticket)]) return;
+        NSURL *url=result==NSModalResponseOK ? weakPanel.URL : nil;
+        [cancelSaves removeObjectForKey:@(ticket)];
+        reply(context, url.fileURL ? url.path.UTF8String : NULL);
+    };
+    cancelSaves[@(ticket)]=^{
+        finish(NSModalResponseCancel);
+        [panel cancel:nil];
+    };
+    if (window) [panel beginSheetModalForWindow:window completionHandler:finish];
+    else [panel beginWithCompletionHandler:finish];
+}
+
+void fp_export_failed(void *raw, int interrupted) {
+    NSWindow *window=(__bridge NSWindow *)raw;
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=local(@"Export failed",@"내보내지 못했습니다");
+    alert.informativeText=interrupted
+        ? local(@"The tab closed before the export finished.",@"내보내기가 끝나기 전에 탭 연결이 끊겼습니다.")
+        : local(@"Check the destination folder and try again.",@"저장할 폴더를 확인한 뒤 다시 시도하세요.");
+    if (window) [alert beginSheetModalForWindow:window completionHandler:nil];
+    else [alert runModal];
+}
+
+void fp_crash_screen(void *raw, int show) {
+    FPDesktop *d=controller(raw);
+    [d.crash removeFromSuperview];
+    d.crash=nil;
+    if (!show) return;
+    [d dismiss];
+    NSTextField *title=[NSTextField labelWithString:local(@"Something went wrong",@"문제가 발생했습니다")];
+    title.font=[NSFont boldSystemFontOfSize:24];
+    NSImageView *icon=[NSImageView new];
+    if (@available(macOS 11,*))
+        icon.image=[NSImage imageWithSystemSymbolName:@"exclamationmark.triangle" accessibilityDescription:nil];
+    icon.imageScaling=NSImageScaleProportionallyUpOrDown;
+    [icon.widthAnchor constraintEqualToConstant:26].active=YES;
+    [icon.heightAnchor constraintEqualToConstant:26].active=YES;
+    NSStackView *heading=[NSStackView stackViewWithViews:@[icon,title]];
+    NSTextField *body=[NSTextField labelWithString:local(@"Reloading Figma may fix this.",@"Figma를 다시 불러오면 해결될 수 있습니다.")];
+    NSTextField *reason=[NSTextField labelWithString:local(@"Reason: crashed",@"원인: 충돌")];
+    body.font=reason.font=[NSFont systemFontOfSize:13];
+    reason.textColor=NSColor.secondaryLabelColor;
+    NSButton *reload=[NSButton buttonWithTitle:local(@"Reload",@"다시 불러오기") target:d action:@selector(choose:)];
+    NSButton *close=[NSButton buttonWithTitle:local(@"Close tab",@"탭 닫기") target:d action:@selector(choose:)];
+    reload.identifier=@"reload-crashed";
+    close.identifier=@"close-crashed";
+    NSStackView *buttons=[NSStackView stackViewWithViews:@[reload,close]];
+    NSStackView *box=[NSStackView stackViewWithViews:@[heading,body,reason,buttons]];
+    box.orientation=NSUserInterfaceLayoutOrientationVertical;
+    box.alignment=NSLayoutAttributeCenterX;
+    box.spacing=12;
+    box.translatesAutoresizingMaskIntoConstraints=NO;
+    NSView *container=d.window.contentView;
+    [container addSubview:box];
+    [NSLayoutConstraint activateConstraints:@[
+        [box.widthAnchor constraintEqualToConstant:400],
+        [box.centerXAnchor constraintEqualToAnchor:container.centerXAnchor],
+        [box.centerYAnchor constraintEqualToAnchor:container.centerYAnchor constant:container.isFlipped ? 19 : -19]
+    ]];
+    d.crash=box;
+    [d.window makeFirstResponder:reload];
+}
+
+int fp_check_crash(void *raw) {
+    FPDesktop *d=controller(raw);
+    return d.crash && d.crash.window==d.window && !d.crash.hidden && NSHeight(d.crash.frame)>0;
 }
