@@ -230,7 +230,7 @@ fn main() {
                 std::thread::spawn(move || {
                     let (check, result) = std::sync::mpsc::channel();
                     let mut smoke_test = desktop::CrashSmoke::default();
-                    for step in 0..13 {
+                    for step in -4i32..13 {
                         let (done, next) = std::sync::mpsc::channel();
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -239,6 +239,20 @@ fn main() {
                         let inactive = background.clone();
                         handle
                             .run_on_main_thread(move || {
+                                if step < 0 {
+                                    if step == -3 {
+                                        strip::select(&inactive).unwrap();
+                                        desktop::check_rate(&inactive, true, false);
+                                        desktop::check_rate(&visible, false, false);
+                                    } else {
+                                        if step == -2 { strip::select(&visible).unwrap(); }
+                                        desktop::check_rate(&visible, true, step == -1);
+                                        desktop::check_rate(&inactive, false, false);
+                                    }
+                                    done.send(smoke_test).unwrap();
+                                    return;
+                                }
+                                let step = step as usize;
                                 if step > 4 {
                                     if step <= 7 { preload::smoke(&app,step).unwrap(); }
                                     smoke_test.step(&app, step).unwrap();
@@ -250,6 +264,7 @@ fn main() {
                                 if step == 0 {
                                     desktop::overview(&visible).unwrap();
                                     desktop::smoke(&visible).unwrap();
+                                    desktop::check_rate(&visible,true,true);
                                     // Give the private, signed-out fixture a document route.
                                     // replaceState makes no server request.
                                     inactive.view().unwrap().eval("history.replaceState(null,'','/design/SleepFixture/Name?node-id=1-2')").unwrap();
@@ -267,6 +282,8 @@ fn main() {
                                     let before = strip::order(&app);
                                     tabs::action(&app, "tab-2").unwrap();
                                     assert!(strip::Caption::selected(&inactive));
+                                    desktop::check_rate(&inactive,true,false);
+                                    desktop::check_rate(&visible,false,false);
                                     assert_eq!(before, strip::order(&app));
                                     assert_eq!(app.webviews().len(), 2);
                                     strip::select(&visible).unwrap();

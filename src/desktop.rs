@@ -9,6 +9,9 @@ static APP: OnceLock<AppHandle> = OnceLock::new();
 extern "C" {
     fn fp_crash_screen(window: *mut c_void, show: i32);
     fn fp_check_crash(window: *mut c_void) -> i32;
+    fn fp_refresh_selected(web: *mut c_void, selected: i32);
+    fn fp_refresh_menu();
+    fn fp_refresh_check(web: *mut c_void, selected: i32, toggle: i32) -> i32;
     fn fp_link_menu() -> i32;
     fn fp_forward_to_figma(url: *const c_char) -> i32;
     fn fp_install_service(open: extern "C" fn(*const c_char) -> i32);
@@ -44,6 +47,25 @@ pub fn crash_screen(w: &Tab) -> tauri::Result<()> {
     // AppKit borrows the live NSWindow for this main-thread call only.
     unsafe { fp_crash_screen(w.window().ns_window()?, w.crashed().into()) }
     Ok(())
+}
+
+pub fn refresh_rate(view: &tauri::Webview, selected: bool) {
+    // This optimization is optional. Never block switching tabs if unavailable.
+    let _ = view.with_webview(move |web| unsafe {
+        fp_refresh_selected(web.inner().cast(), selected.into());
+    });
+}
+
+pub fn check_rate(tab: &Tab, selected: bool, toggle: bool) {
+    tab.view()
+        .unwrap()
+        .with_webview(move |web| {
+            let value =
+                unsafe { fp_refresh_check(web.inner().cast(), selected.into(), toggle.into()) };
+            assert_ne!(value, 0);
+            eprintln!("Refresh check selected={selected} toggle={toggle} state={value}");
+        })
+        .unwrap();
 }
 
 pub fn history(w: &Tab, forward: bool) -> tauri::Result<()> {
@@ -342,7 +364,11 @@ pub fn install_service() {
 
 pub fn install_link_menu() -> bool {
     // On the main thread after Tauri has created the application menu.
-    unsafe { fp_link_menu() != 0 }
+    unsafe {
+        let links = fp_link_menu() != 0;
+        fp_refresh_menu();
+        links
+    }
 }
 
 pub fn forward_to_figma(url: &crate::Url) -> bool {

@@ -203,11 +203,14 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     } else {
         let view = w.wake(false)?;
         fit(w)?;
+        desktop::refresh_rate(&view, true);
         view.show()?;
         Some(view)
     };
     if let Some(old) = previous.filter(|t| t.label() != w.label() && !t.crashed()) {
-        old.view()?.hide()?;
+        let old_view = old.view()?;
+        old_view.hide()?;
+        desktop::refresh_rate(&old_view, false);
     }
     {
         let state = app.state::<State>();
