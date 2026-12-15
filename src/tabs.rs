@@ -6,24 +6,27 @@ use tauri::{
     AppHandle, Manager,
 };
 
+const COMMANDS: &[(&str, &str, Option<&str>)] = &[
+    ("home", "Home", Some("Cmd+O")),
+    ("back", "Back", None),
+    ("forward", "Forward", None),
+    ("find", "Find Tab…", Some("Cmd+Shift+A")),
+    ("sleep-doc", "Deep Sleep Document…", None),
+    ("reopen", "Reopen Closed Tab", Some("Cmd+Shift+T")),
+    ("pin", "Pin or Unpin Tab", Some("Cmd+Shift+P")),
+    ("memory", "Tab Memory", Some("Cmd+Shift+M")),
+    ("new-window", "New Window", Some("Cmd+Shift+N")),
+    ("new-tab", "New Tab", Some("Cmd+T")),
+    ("paste-link", "Open Copied Figma Link", Some("Cmd+Shift+O")),
+    ("next-tab", "Next Tab", Some("Ctrl+Tab")),
+    ("prev-tab", "Previous Tab", Some("Ctrl+Shift+Tab")),
+];
+
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     let menu = Menu::default(app)?;
     let tabs = Submenu::new(app, "Tabs", true)?;
-    for (id, text, key) in [
-        ("home", "Home", "Cmd+Shift+H"),
-        ("back", "Back", "Cmd+["),
-        ("forward", "Forward", "Cmd+]"),
-        ("find", "Find Tab…", "Cmd+Shift+A"),
-        ("sleep-doc", "Deep Sleep Document…", "Cmd+Option+S"),
-        ("reopen", "Reopen Closed Tab", "Cmd+Shift+T"),
-        ("pin", "Pin or Unpin Tab", "Cmd+Shift+P"),
-        ("memory", "Tab Memory", "Cmd+Shift+M"),
-        ("new-tab", "New Tab", "Cmd+T"),
-        ("paste-link", "Open Copied Figma Link", "Cmd+Shift+O"),
-        ("next-tab", "Next Tab", "Ctrl+Tab"),
-        ("prev-tab", "Previous Tab", "Ctrl+Shift+Tab"),
-    ] {
-        tabs.append(&MenuItem::with_id(app, id, text, true, Some(key))?)?;
+    for &(id, text, key) in COMMANDS {
+        tabs.append(&MenuItem::with_id(app, id, text, true, key)?)?;
     }
     for (id, title) in [
         ("status", "Toggle Menu Bar RAM"),
@@ -72,7 +75,39 @@ pub fn new_file(source: &Tab) -> tauri::Result<()> {
     page.set_title("New file")
 }
 
+pub fn share_link(mut url: Url, browser: bool) -> Option<Url> {
+    let path = url.path();
+    if !allowed(&url) || is_new_file(&url) || path == "/new" || path.starts_with("/new/") {
+        return None;
+    }
+    // query_pairs skips empty fields. Use it only to match decoded keys.
+    let mut pairs = url.query_pairs();
+    let mut fields: Vec<_> = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|field| {
+            field.is_empty()
+                || pairs.next().is_none_or(|(key, _)| {
+                    key != "viewport" && !(browser && key == "skip_desktop_redirect")
+                })
+        })
+        .collect();
+    if fields == [""] {
+        fields.clear();
+    }
+    if browser {
+        fields.push("skip_desktop_redirect=1");
+    }
+    let query = fields.join("&");
+    url.set_query((!query.is_empty()).then_some(&query));
+    Some(url)
+}
+
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    if id == "new-window" {
+        return strip::new_window(app, false).map(drop);
+    }
     if id == "review" {
         policy::review::show(app);
         return Ok(());
@@ -307,6 +342,68 @@ pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_shortcuts_are_free() {
+        let key = |id: &str| COMMANDS.iter().find(|row| row.0 == id).unwrap().2;
+        assert_eq!(key("home"), Some("Cmd+O"));
+        assert_eq!(key("new-window"), Some("Cmd+Shift+N"));
+        for id in ["back", "forward", "sleep-doc"] {
+            assert_eq!(key(id), None);
+        }
+        for (_, _, key) in COMMANDS {
+            assert!(!matches!(
+                key,
+                Some("Cmd+[" | "Cmd+]" | "Cmd+Shift+H" | "Cmd+Option+S" | "Cmd+L")
+            ));
+        }
+    }
+
+    #[test]
+    fn shared_links_keep_raw_query_fields_in_order() {
+        let url = Url::parse(
+            "https://figma.com/design/A/B?foo&viewport=x&node-id=1:2&view%70ort=y&q=design%20system&skip%5Fdesktop_redirect=0&viewport#here",
+        )
+        .unwrap();
+        assert_eq!(
+            share_link(url.clone(), false).unwrap().as_str(),
+            "https://figma.com/design/A/B?foo&node-id=1:2&q=design%20system&skip%5Fdesktop_redirect=0#here"
+        );
+        assert_eq!(
+            share_link(url, true).unwrap().as_str(),
+            "https://figma.com/design/A/B?foo&node-id=1:2&q=design%20system&skip_desktop_redirect=1#here"
+        );
+        let only_viewport = Url::parse("https://figma.com/design/A?view%70ort=x#here").unwrap();
+        assert_eq!(
+            share_link(only_viewport, false).unwrap().as_str(),
+            "https://figma.com/design/A#here"
+        );
+    }
+
+    #[test]
+    fn shared_links_preserve_selection_and_skip_browser_redirect() {
+        let url =
+            Url::parse("https://figma.com/design/A?viewport=x&node-id=2&viewport=y#here").unwrap();
+        assert_eq!(
+            share_link(url.clone(), false).unwrap().as_str(),
+            "https://figma.com/design/A?node-id=2#here"
+        );
+        let external = share_link(url, true).unwrap();
+        assert_eq!(
+            external.as_str(),
+            "https://figma.com/design/A?node-id=2&skip_desktop_redirect=1#here"
+        );
+        assert_eq!(share_link(external.clone(), true).unwrap(), external);
+        for denied in [
+            NEW_FILE,
+            "https://figma.com/new/design",
+            "https://other.org/files/",
+        ] {
+            for browser in [false, true] {
+                assert!(share_link(Url::parse(denied).unwrap(), browser).is_none());
+            }
+        }
+    }
+
     #[test]
     fn new_file_is_distinct_from_home_and_editors() {
         for address in [NEW_FILE, "https://www.figma.com/desktop_new_tab?team_id=12"] {

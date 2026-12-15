@@ -288,19 +288,90 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
+fn cascade_source<'a, T>(windows: &'a HashMap<String, T>, focused: &str) -> Option<&'a T> {
+    windows.get(focused).or_else(|| windows.values().next())
+}
+
+fn offset_host(app: &AppHandle, source: Option<&tauri::Window>) -> tauri::Result<tauri::Window> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let id = format!(
+        "window-{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let host = create_host(app, &id)?;
+    if let Some(source) = source {
+        desktop::cascade(&host, source);
+    }
+    Ok(host)
+}
+
+pub fn new_window(app: &AppHandle, private: bool) -> tauri::Result<Tab> {
+    let windows = app.windows();
+    let host = offset_host(app, cascade_source(&windows, &focused(app)))?;
+    let result = crate::show_home(&host, private).and_then(|home| {
+        app.show()?;
+        host.show()?;
+        desktop::activate();
+        host.set_focus()?;
+        Ok(home)
+    });
+    if result.is_err() {
+        let _ = host.destroy();
+    }
+    result
+}
+
+fn should_close(id: &str, keep: &str, pinned: bool) -> bool {
+    id != keep && !is_home(id) && !pinned
+}
+
+fn menu_target(host: &str, owner: &str, hidden: bool, group: &Group, id: &str) -> bool {
+    host == owner && !hidden && group.order.iter().any(|key| key == id)
+}
+
+pub fn in_menu_window(host: &str, tab: &Tab) -> bool {
+    menu_target(
+        host,
+        tab.window().label(),
+        crate::preload::hidden(tab),
+        &group(tab.app_handle(), host),
+        tab.label(),
+    )
+}
+
+pub fn menu_source(app: &AppHandle, host: &str) -> Option<Tab> {
+    Tab::get(app, &group(app, host).active).filter(|tab| in_menu_window(host, tab))
+}
+
+pub fn close_others(keep: &Tab) -> tauri::Result<()> {
+    if !in_menu_window(keep.window().label(), keep) {
+        return Ok(());
+    }
+    // Select once so closing the active tab never wakes an intermediate tab.
+    select(keep)?;
+    let app = keep.app_handle();
+    for id in group(app, keep.window().label()).order {
+        if should_close(&id, keep.label(), policy::pinned(app, &id)) {
+            if let Some(tab) = Tab::get(app, &id) {
+                close(&tab)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     let app = w.app_handle();
     let source = w.window();
     let old = group(app, source.label());
-    if is_home(w.label())
-        || !old.order.iter().any(|id| id == w.label())
-        || (destination.is_none() && old.order.len() < 2)
-    {
+    if !old.can_transfer(w.label(), destination) {
         return Ok(());
     }
     let dest = if let Some(label) = destination {
-        let Some(host) = Tab::get(app, label).map(|tab| tab.window()) else {
+        let Some(host) = Tab::get(app, label)
+            .filter(|tab| in_menu_window(tab.window().label(), tab))
+            .map(|tab| tab.window())
+        else {
             return Ok(());
         };
         if host.label() == source.label() {
@@ -308,17 +379,7 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
         }
         host
     } else {
-        let id = format!(
-            "window-{}",
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let host = create_host(app, &id)?;
-        if let Ok(mut pos) = source.outer_position() {
-            pos.x += 48;
-            pos.y += 48;
-            let _ = host.set_position(pos);
-        }
-        host
+        offset_host(app, Some(&source))?
     };
     // Move the live WKWebView, retaining its JS heap, history and document state.
     if let Err(err) = w.reparent(&dest) {
@@ -359,6 +420,12 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     Ok(())
 }
 impl Group {
+    fn can_transfer(&self, id: &str, destination: Option<&str>) -> bool {
+        !is_home(id)
+            && (destination.is_some() || self.order.len() >= 2)
+            && self.order.iter().any(|key| key == id)
+    }
+
     fn register(&mut self, id: &str) {
         if is_home(id) {
             self.order.insert(0, id.into());
@@ -386,6 +453,55 @@ impl Group {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cascade_uses_a_live_window_when_available() {
+        let mut windows = HashMap::new();
+        assert_eq!(cascade_source(&windows, "gone"), None);
+        windows.insert("first".into(), 1);
+        assert_eq!(cascade_source(&windows, "gone"), Some(&1));
+        windows.insert("second".into(), 2);
+        assert_eq!(cascade_source(&windows, "second"), Some(&2));
+    }
+
+    #[test]
+    fn two_documents_can_detach_without_home() {
+        let mut group = Group::default();
+        group.register("first");
+        group.register("second");
+        assert!(group.can_transfer("first", None));
+        assert!(group.can_transfer("second", None));
+    }
+
+    #[test]
+    fn lone_document_can_join_but_not_detach() {
+        let mut group = Group::default();
+        group.register("tab");
+        assert!(!group.can_transfer("tab", None));
+        assert!(group.can_transfer("tab", Some("other")));
+        group.register("home-window");
+        assert!(group.can_transfer("tab", None));
+        assert!(!group.can_transfer("home-window", None));
+    }
+
+    #[test]
+    fn menu_requires_visible_registered_tab_in_origin_window() {
+        let mut group = Group::default();
+        group.register("tab");
+        assert!(menu_target("a", "a", false, &group, "tab"));
+        assert!(!menu_target("a", "b", false, &group, "tab"));
+        assert!(!menu_target("a", "a", true, &group, "tab"));
+        assert!(!menu_target("a", "a", false, &group, "missing"));
+    }
+
+    #[test]
+    fn bulk_close_protects_home_pins_and_requested_tab() {
+        for keep in ["home-window", "target"] {
+            assert!(!should_close("home-window", keep, false));
+            assert!(!should_close("pin", keep, true));
+            assert_eq!(should_close("target", keep, false), keep != "target");
+            assert!(should_close("other", keep, false));
+        }
+    }
     #[test]
     fn home_stays_before_draggable_documents() {
         let mut g = Group::default();

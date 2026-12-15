@@ -11,6 +11,7 @@ static NSString *local(NSString *en, NSString *ko) {
 }
 
 @interface FPDesktop : NSObject
+// A tab can move while a menu is open. Keep the original window label.
 @property(copy) NSString *source;
 @property(strong) FPStrip *strip;
 @property(strong) id closeMonitor;
@@ -27,7 +28,7 @@ static NSString *local(NSString *en, NSString *ko) {
     NSString *command=button.identifier;
     [self dismiss];
     [self.window makeKeyAndOrderFront:nil];
-    self.send(self.source.UTF8String,command.UTF8String);
+    if (self.send) self.send(self.source.UTF8String,command.UTF8String);
 }
 - (void)heading:(NSString *)text {
     NSTextField *heading=[NSTextField labelWithString:text];
@@ -117,7 +118,60 @@ static NSString *local(NSString *en, NSString *ko) {
 }
 @end
 
-void fp_install(void *raw,const char *source,FPCommand send) {
+// Keep Tauri's delegate and add only the optional Dock menu callback.
+static FPCommand dockCommand;
+@interface FPDock : NSObject
+@end
+@implementation FPDock
++ (void)newWindow:(id)sender { if (dockCommand) dockCommand("","new-window"); }
+@end
+static NSMenu *dockMenu(id delegate,SEL selector,NSApplication *app) {
+    (void)delegate; (void)selector; (void)app;
+    NSMenu *menu=[NSMenu new];
+    NSMenuItem *item=[menu addItemWithTitle:local(@"New window",@"새로운 창")
+        action:@selector(newWindow:) keyEquivalent:@""];
+    item.target=FPDock.class;
+    return menu;
+}
+
+// Both windows are borrowed from Tauri on the main thread.
+void fp_cascade(void *raw,void *source) {
+    NSWindow *window=(__bridge NSWindow *)raw;
+    NSRect frame=[(__bridge NSWindow *)source frame];
+    NSPoint next=[window cascadeTopLeftFromPoint:NSMakePoint(NSMinX(frame),NSMaxY(frame))];
+    [window cascadeTopLeftFromPoint:next];
+}
+
+// AppKit owns NSApp. Activate it on the main thread after unhiding it.
+void fp_activate(void) {
+    if (@available(macOS 14.0, *)) [NSApp activate];
+    else [NSApp activateIgnoringOtherApps:YES];
+}
+
+// Rust lends the URL for this synchronous main-thread call.
+int fp_share(const char *url,int browser) {
+    NSString *text=url ? [NSString stringWithUTF8String:url] : nil;
+    if (!text) return 0;
+    if (browser) {
+        NSURL *link=[NSURL URLWithString:text];
+        return link && [NSWorkspace.sharedWorkspace openURL:link];
+    }
+    NSPasteboard *board=NSPasteboard.generalPasteboard;
+    [board clearContents];
+    return [board setString:text forType:NSPasteboardTypeString];
+}
+
+// Tauri lends the live WKWebView on the main thread.
+void fp_reload(void *web) {
+    [(__bridge WKWebView *)web reloadFromOrigin];
+}
+
+// Borrow the window and copy its label on the main thread. Callbacks are static.
+void fp_install(void *raw,const char *source,int (*flags)(const char *),FPCommand send) {
+    if (!dockCommand && NSApp.delegate) {
+        dockCommand=send;
+        class_addMethod(object_getClass(NSApp.delegate),@selector(applicationDockMenu:),(IMP)dockMenu,"@@:@");
+    }
     NSWindow *window=(__bridge NSWindow *)raw;
     FPDesktop *desktop=[FPDesktop new];
     desktop.source=[NSString stringWithUTF8String:source];
@@ -130,13 +184,14 @@ void fp_install(void *raw,const char *source,FPCommand send) {
     NSView *container=window.contentView;
     CGFloat y=container.isFlipped ? 0 : NSHeight(container.bounds)-38;
     desktop.strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,y,NSWidth(container.bounds),38)];
+    desktop.strip.flags=flags;
     desktop.strip.autoresizingMask=NSViewWidthSizable | (container.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
     __weak FPDesktop *weakDesktop=desktop;
     desktop.strip.invoke=^(NSString *cmd){
         FPDesktop *d=weakDesktop;
         if (!d) return;
         if (![cmd isEqual:@"overview"]) [d dismiss];
-        d.send(d.source.UTF8String,cmd.UTF8String);
+        if (d.send) d.send(d.source.UTF8String,cmd.UTF8String);
     };
     [container addSubview:desktop.strip];
     desktop.closeMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
@@ -156,13 +211,14 @@ static FPDesktop *controller(void *raw) {
 void fp_update(void *raw,const char *idStr,const char *title,const char *icon,const char *ram,int active){
     FPDesktop *d=controller(raw);
     NSString *key=[NSString stringWithUTF8String:idStr];
-    if (active) d.source=key;
     [d.strip update:key title:[NSString stringWithUTF8String:title] icon:[NSString stringWithUTF8String:icon]
                  ram:ram ? [NSString stringWithUTF8String:ram] : nil active:active];
 }
 void fp_remove(void *raw,const char *key){
     [controller(raw).strip remove:[NSString stringWithUTF8String:key]];
 }
+// Borrow the window on the main thread while inspecting its menus.
+int fp_check_menus(void *raw) { return [controller(raw).strip checkMenus]; }
 int fp_check_strip(void *raw,NSUInteger count,NSUInteger measured){
     return [controller(raw).strip checkCount:count measured:measured];
 }

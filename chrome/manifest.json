@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Open in figma-plus",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Open Figma document links in the local figma-plus app. Click the extension icon to try again.",
   "action": {
     "default_title": "Open in figma-plus"

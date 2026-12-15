@@ -230,7 +230,7 @@ fn main() {
                 std::thread::spawn(move || {
                     let (check, result) = std::sync::mpsc::channel();
                     let mut smoke_test = desktop::CrashSmoke::default();
-                    for step in 0..11 {
+                    for step in 0..13 {
                         let (done, next) = std::sync::mpsc::channel();
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
