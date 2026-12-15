@@ -289,12 +289,12 @@ fn main() {
                                     strip::select(&visible).unwrap();
                                     eprintln!("Deep sleep and keyboard wake OK");
                                     assert!(!Tab::all(&app).iter().any(Tab::sleeping));
-                                    assert!(app
+                                    assert!(!app
                                         .state::<policy::State>()
                                         .lock()
                                         .unwrap()
                                         .has_history());
-                                    eprintln!("Closed tab captured");
+                                    eprintln!("Private tabs excluded from history");
                                     let host = visible.window();
                                     let home = show_home(&host, true).unwrap();
                                     assert!(strip::is_home(home.label()));
@@ -367,6 +367,11 @@ fn main() {
             }
             if !probe {
                 let dir = app.path().app_local_data_dir()?;
+                policy::history::restore(
+                    &app.state::<policy::State>(),
+                    &dir.join("closed.txt"),
+                    desktop::korean(),
+                );
                 app.state::<policy::State>().lock().unwrap().status = dir.join("menu-ram").exists();
                 let file = app.path().app_local_data_dir()?.join("budget.txt");
                 handle.state::<policy::State>().lock().unwrap().budget =
@@ -376,14 +381,18 @@ fn main() {
                         .filter(|v| matches!(v, 2 | 4 | 8))
                         .unwrap_or(0);
             }
-            let mut urls = if let Some(url) = explicit {
-                vec![(url, false)]
+            let windows = if let Some(url) = explicit {
+                vec![session::Window { frame: None, tabs: vec![(url, false)] }]
             } else if probe {
                 vec![]
             } else {
                 let file = app.path().app_local_data_dir()?.join("tabs.txt");
                 session::parse(&std::fs::read_to_string(file).unwrap_or_default())
             };
+            let mut windows = windows.into_iter();
+            let saved = windows.next().unwrap_or_default();
+            tabs::apply_frame(&handle.get_window("workspace").unwrap(), saved.frame)?;
+            let mut urls = saved.tabs;
             if urls.is_empty() {
                 urls.push((Url::parse(HOME)?, false))
             }
@@ -396,7 +405,7 @@ fn main() {
             if pinned {
                 policy::pin(&first, true)
             }
-            tabs::restore(&first, urls, false)?;
+            tabs::restore(&first, urls, windows.collect(), false)?;
             if !probe {
                 let mut tick = 0;
                 std::thread::spawn(move || loop {

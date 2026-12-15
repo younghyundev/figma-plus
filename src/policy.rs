@@ -1,3 +1,4 @@
+pub mod history;
 pub mod review;
 use crate::strip::{self, Caption};
 use crate::Tab;
@@ -25,6 +26,7 @@ pub struct Policy {
     documents: HashMap<String, (Url, Instant)>,
     idle: HashMap<String, Instant>,
     pub closed: VecDeque<Closed>,
+    last_closed: String,
     pub last_snapshot: String,
 }
 impl Policy {
@@ -33,7 +35,7 @@ impl Policy {
     }
     fn push(&mut self, item: Closed) {
         self.closed.push_front(item);
-        self.closed.truncate(12)
+        self.closed.truncate(history::LIMIT)
     }
 }
 
@@ -70,8 +72,10 @@ pub fn title(w: &Tab, name: &str) {
 pub fn files(url: &Url) -> bool {
     allowed(url) && (url.path() == "/files" || url.path().starts_with("/files/"))
 }
-fn reopen_url(w: &Tab) -> Option<Url> {
-    let url = w.url().ok()?;
+fn reopen_url(url: Url, private: bool) -> Option<Url> {
+    if private {
+        return None;
+    }
     if files(&url) {
         return Url::parse(HOME).ok();
     }
@@ -82,7 +86,7 @@ pub fn closed_item(w: &Tab) -> Option<Closed> {
     Some(Closed {
         id: w.label().to_owned(),
         title: w.title().unwrap_or_default(),
-        url: reopen_url(w)?,
+        url: reopen_url(w.url().ok()?, w.private())?,
     })
 }
 pub fn forget(app: &AppHandle, id: &str, item: Option<Closed>) {

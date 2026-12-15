@@ -23,6 +23,7 @@ static NSString *localized(NSString *en,NSString *ko) {
 @property BOOL over;
 @end
 @implementation FPControl
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     if ([self.identifier isEqual:@"home"]) return [(FPStrip *)self.target homeMenu];
     return [super menuForEvent:event];
@@ -75,6 +76,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(strong) NSTrackingArea *tracking;
 @end
 @implementation FPCell
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)updateTrackingAreas {
     [super updateTrackingAreas];
     if (_tracking) [self removeTrackingArea:_tracking];
@@ -272,6 +274,7 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
 }
 // Bit values mirror desktop::menu_flags, queried at menu-open time.
 enum { FPShare=1, FPLive=2 };
+enum { FPFigma=4 };
 - (void)addCopy:(NSMenu *)menu command:(NSString *)command {
     [self add:menu text:localized(@"Copy Link",@"링크 복사") command:command];
     menu.itemArray.lastObject.keyEquivalent=@"l";
@@ -322,6 +325,8 @@ enum { FPShare=1, FPLive=2 };
         command:[@"reload/" stringByAppendingString:tab.key]];
     if (flags & FPShare) [self add:menu text:localized(@"Open in Browser",@"브라우저에서 열기")
         command:[@"browser/" stringByAppendingString:tab.key]];
+    if (flags & FPFigma) [self add:menu text:localized(@"Open in Figma App",@"Figma 앱에서 열기")
+        command:[@"figma/" stringByAppendingString:tab.key]];
     if (flags & (FPShare|FPLive)) [menu addItem:NSMenuItem.separatorItem];
     [self add:menu text:localized(@"Close Other Tabs",@"다른 탭 닫기") command:[@"others/" stringByAppendingString:tab.key]];
     [self add:menu text:localized(@"Close All Tabs",@"모든 탭 닫기") command:@"close-all"];
@@ -347,6 +352,8 @@ enum { FPShare=1, FPLive=2 };
     if (![expected containsObject:@"join"]) return NO;
     [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"reload",
         @"browser",@"-",@"others",@"close-all"]];
+    if (self.flags && (self.flags(tab.key.UTF8String) & FPFigma))
+        [expected insertObject:@"figma" atIndex:[expected indexOfObject:@"browser"]+1];
     return [[self commands:menu] isEqual:expected] &&
         [[self commands:home] isEqual:@[@"copy-home",@"-",@"reload",@"-",@"close-all"]] &&
         [[menu itemAtIndex:[expected indexOfObject:@"copy"]].keyEquivalent isEqual:@"l"] &&
