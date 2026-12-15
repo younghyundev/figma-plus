@@ -146,6 +146,7 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
             }
         }
         WindowEvent::Destroyed => {
+            crate::export::window_closed(&app, &id);
             crate::preload::destroyed(&app, &id);
             let state = app.state::<State>();
             let mut model = state.lock().unwrap();
@@ -197,10 +198,15 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let host = w.window();
     let previous = Tab::get(app, &group(app, host.label()).active);
-    let view = w.wake(false)?;
-    fit(w)?;
-    view.show()?;
-    if let Some(old) = previous.filter(|t| t.label() != w.label()) {
+    let view = if w.crashed() {
+        None
+    } else {
+        let view = w.wake(false)?;
+        fit(w)?;
+        view.show()?;
+        Some(view)
+    };
+    if let Some(old) = previous.filter(|t| t.label() != w.label() && !t.crashed()) {
         old.view()?.hide()?;
     }
     {
@@ -222,7 +228,8 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     policy::activate(w);
     w.window().set_title(&w.title()?)?;
     desktop::update(w, None);
-    view.set_focus()
+    desktop::crash_screen(w)?;
+    view.map_or(Ok(()), |v| v.set_focus())
 }
 pub fn cycle(app: &AppHandle, by: isize) -> tauri::Result<()> {
     let Some(w) = active(app) else { return Ok(()) };
@@ -262,7 +269,7 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
         cycle_from(w, 1)?
     }
     let closed = policy::closed_item(w);
-    if !w.sleeping() {
+    if !w.sleeping() && !w.crashed() {
         w.view()?.close()?;
     }
     Tab::forget(app, w.label());

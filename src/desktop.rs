@@ -7,6 +7,8 @@ use std::{
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
 extern "C" {
+    fn fp_crash_screen(window: *mut c_void, show: i32);
+    fn fp_check_crash(window: *mut c_void) -> i32;
     fn fp_link_menu() -> i32;
     fn fp_forward_to_figma(url: *const c_char) -> i32;
     fn fp_install_service(open: extern "C" fn(*const c_char) -> i32);
@@ -30,6 +32,12 @@ extern "C" {
     fn fp_row(window: *mut c_void, group: i32, title: *const c_char, key: *const c_char);
     fn fp_show_home(window: *mut c_void);
     fn fp_check_home(window: *mut c_void) -> i32;
+}
+
+pub fn crash_screen(w: &Tab) -> tauri::Result<()> {
+    // AppKit borrows the live NSWindow for this main-thread call only.
+    unsafe { fp_crash_screen(w.window().ns_window()?, w.crashed().into()) }
+    Ok(())
 }
 
 pub fn history(w: &Tab, forward: bool) -> tauri::Result<()> {
@@ -63,7 +71,12 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
 
 fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let app = w.app_handle();
-    if let Some((id, pos)) = cmd.strip_prefix("move/").and_then(|s| s.split_once('/')) {
+    if cmd == "reload-crashed" && w.selected() && w.crashed() {
+        w.wake(false)?;
+        strip::select(w)?;
+    } else if cmd == "close-crashed" && w.selected() && w.crashed() {
+        strip::close(w)?;
+    } else if let Some((id, pos)) = cmd.strip_prefix("move/").and_then(|s| s.split_once('/')) {
         if let Ok(index) = pos.parse::<usize>() {
             strip::reorder(w, id, index);
         }
@@ -188,7 +201,13 @@ pub fn update(w: &Tab, ram: Option<&str>) {
     let id = CString::new(w.label()).unwrap();
     let title = CString::new(w.title().unwrap_or_default().replace('\0', "")).unwrap();
     let icon = CString::new(picker::symbol(w)).unwrap();
-    let ram = if w.sleeping() { Some("◌") } else { ram };
+    let ram = if w.crashed() {
+        Some("⚠")
+    } else if w.sleeping() {
+        Some("◌")
+    } else {
+        ram
+    };
     let ram = ram.map(|s| CString::new(s).unwrap());
     unsafe {
         fp_update(
@@ -241,4 +260,79 @@ pub fn forward_to_figma(url: &crate::Url) -> bool {
     };
     // AppKit copies the URL before scheduling its asynchronous open.
     unsafe { fp_forward_to_figma(text.as_ptr()) != 0 }
+}
+
+#[derive(Default)]
+pub struct CrashSmoke {
+    fixture: Option<String>,
+    before: Option<(Vec<String>, String, crate::Url)>,
+}
+
+impl CrashSmoke {
+    pub fn step(&mut self, app: &AppHandle, step: usize) -> tauri::Result<()> {
+        let tab = strip::active(app).unwrap();
+        assert!(tab.private());
+        match step {
+            7 => {
+                let view = tab.view()?;
+                self.fixture = Some(view.label().to_owned());
+                view.eval(
+                    r#"(() => {
+                function download(suffix) {
+                    const a = document.createElement('a');
+                    a.href = URL.createObjectURL(new Blob(['figma-plus' + suffix], {type:'text/plain'}));
+                    a.download = 'fixture' + suffix + '.txt';
+                    document.body.append(a);
+                    a.click();
+                    a.remove();
+                }
+                download('');
+                setTimeout(() => download('-2'), 400);
+            })()"#,
+                )?;
+            }
+            8 => {
+                app.state::<crate::export::Smoke>().check();
+                let view = tab.view()?;
+                assert_eq!(self.fixture.as_deref(), Some(view.label()));
+                let url = tab.url()?;
+                assert_eq!(url.path(), "/design/Fixture/New");
+                let order = strip::all_tabs(app);
+                let Some(pid) = crate::memory::renderer(&tab) else {
+                    eprintln!("Skipping crash check: could not get renderer PID");
+                    return Ok(());
+                };
+                // Signal only the private fixture's live renderer, never a process group.
+                assert!(pid > 1 && pid as u32 != std::process::id());
+                if unsafe { libc::kill(pid, libc::SIGKILL) } != 0 {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+                self.before = Some((order, view.label().into(), url));
+            }
+            9 | 10 => {
+                let Some((order, old, url)) = &self.before else {
+                    return Ok(());
+                };
+                assert_eq!(&strip::all_tabs(app), order);
+                let raw = tab.window().ns_window()?;
+                if step == 9 {
+                    assert!(tab.crashed() && tab.view().is_err());
+                    assert_eq!(&tab.url()?, url);
+                    assert_ne!(unsafe { fp_check_crash(raw) }, 0);
+                    strip::cycle_from(&tab, 1)?;
+                    strip::select(&tab)?;
+                    assert!(tab.crashed() && tab.view().is_err());
+                    action(&tab, "reload-crashed")?;
+                } else {
+                    assert!(!tab.crashed());
+                    assert_ne!(tab.view()?.label(), old);
+                    assert!(tab.url().is_ok_and(|url| crate::allowed(&url)));
+                    assert_eq!(unsafe { fp_check_crash(raw) }, 0);
+                    eprintln!("Crash screen, explicit reload and tab order OK");
+                }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
 }

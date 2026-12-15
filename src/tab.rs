@@ -18,7 +18,8 @@ pub struct Record {
     page: Page,
 }
 enum Page {
-    Live(String),
+    Live(String, Url),
+    Crashed(Url),
     Sleeping(Url),
 }
 
@@ -88,7 +89,14 @@ impl Tab {
             .unwrap_or_else(|| self.host.clone())
     }
     pub fn forget(app: &AppHandle, id: &str) {
-        app.state::<Registry>().lock().unwrap().remove(id);
+        let record = app.state::<Registry>().lock().unwrap().remove(id);
+        if let Some(Record {
+            page: Page::Live(label, _),
+            ..
+        }) = record
+        {
+            crate::export::discard(app, &label);
+        }
     }
     pub fn private(&self) -> bool {
         self.host
@@ -112,6 +120,58 @@ impl Tab {
                 url.as_str() == "about:blank" || crate::tabs::is_new_file(&url)
             })
     }
+    pub fn terminated(view: &Webview) {
+        use strip::Caption;
+        let app = view.app_handle();
+        let registry = app.state::<Registry>();
+        let current = registry
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(id, r)| match &r.page {
+                Page::Live(label, url) if label == view.label() => Some((id.clone(), url.clone())),
+                _ => None,
+            });
+        let Some((id, fallback)) = current else {
+            return;
+        };
+        let Some(tab) = Self::get(app, &id) else {
+            return;
+        };
+        if crate::preload::hidden(&tab) {
+            crate::preload::discard(app, 60);
+            return;
+        }
+        let url = view.url().ok().filter(crate::allowed).unwrap_or(fallback);
+        {
+            let mut records = registry.lock().unwrap();
+            let Some(record) = records.get_mut(&id) else {
+                return;
+            };
+            if !matches!(&record.page, Page::Live(label, _) if label == view.label()) {
+                return;
+            }
+            record.page = Page::Crashed(url);
+        }
+        crate::export::discard(app, view.label());
+        policy::activate(&tab);
+        let _ = view.close();
+        desktop::update(&tab, None);
+        if tab.selected() {
+            let _ = desktop::crash_screen(&tab);
+        }
+    }
+    pub fn downloading(&self) -> bool {
+        self.view().is_ok_and(|view| crate::export::busy(&view))
+    }
+    pub fn crashed(&self) -> bool {
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .is_some_and(|r| matches!(r.page, Page::Crashed(_)))
+    }
     pub fn sleeping(&self) -> bool {
         self.host
             .state::<Registry>()
@@ -125,7 +185,7 @@ impl Tab {
             let registry = self.host.state::<Registry>();
             let records = registry.lock().unwrap();
             match records.get(&self.id).map(|r| &r.page) {
-                Some(Page::Live(id)) => id.clone(),
+                Some(Page::Live(id, _)) => id.clone(),
                 _ => return Err(tauri::Error::WebviewNotFound),
             }
         };
@@ -135,7 +195,7 @@ impl Tab {
     }
     pub fn url(&self) -> tauri::Result<Url> {
         if let Some(Record {
-            page: Page::Sleeping(url),
+            page: Page::Sleeping(url) | Page::Crashed(url),
             ..
         }) = self.host.state::<Registry>().lock().unwrap().get(&self.id)
         {
@@ -149,21 +209,21 @@ impl Tab {
             let records = registry.lock().unwrap();
             let r = records.get(&self.id).ok_or(tauri::Error::WebviewNotFound)?;
             match &r.page {
-                Page::Sleeping(url) => Some((url.clone(), r.private)),
-                Page::Live(_) => None,
+                Page::Sleeping(url) | Page::Crashed(url) => Some((url.clone(), r.private)),
+                Page::Live(..) => None,
             }
         };
         let Some((url, private)) = target else {
             return self.view();
         };
         // Keep the saved address until creation succeeds, so a failure can be retried.
-        let view = crate::create_view(self, url, probe, private)?;
+        let view = crate::create_view(self, url.clone(), probe, private)?;
         registry
             .lock()
             .unwrap()
             .get_mut(&self.id)
             .ok_or(tauri::Error::WebviewNotFound)?
-            .page = Page::Live(view.label().into());
+            .page = Page::Live(view.label().into(), url);
         if !crate::preload::hidden(self) {
             desktop::update(self, Some("—"));
         }
@@ -171,7 +231,11 @@ impl Tab {
     }
     pub fn sleep(&self, expected: &Url) -> tauri::Result<bool> {
         use strip::Caption;
-        if self.sleeping() || self.selected() || policy::pinned(self.app_handle(), self.label()) {
+        if self.crashed()
+            || self.sleeping()
+            || self.selected()
+            || policy::pinned(self.app_handle(), self.label())
+        {
             return Ok(false);
         }
         let view = self.view()?;
@@ -182,6 +246,7 @@ impl Tab {
             return Ok(false);
         };
         view.close()?;
+        crate::export::discard(self.app_handle(), view.label());
         self.host
             .state::<Registry>()
             .lock()
@@ -193,7 +258,7 @@ impl Tab {
         Ok(true)
     }
     pub fn reparent(&self, host: &Window) -> tauri::Result<()> {
-        if !self.sleeping() {
+        if !self.sleeping() && !self.crashed() {
             self.view()?.reparent(host)?;
         }
         self.host
@@ -203,6 +268,7 @@ impl Tab {
             .get_mut(&self.id)
             .ok_or(tauri::Error::WebviewNotFound)?
             .host = host.label().into();
+        crate::export::schedule(self.app_handle());
         Ok(())
     }
 }

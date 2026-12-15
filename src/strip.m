@@ -281,7 +281,7 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     NSString *sleepAction=sleeping ? localized(@"Wake Tab",@"탭 깨우기") :
         [tab.symbol isEqual:@"◷"] ? localized(@"Cancel Sleep Timer",@"절전 예약 취소") :
         localized(@"Deep Sleep…",@"깊은 절전…");
-    [self add:menu text:sleepAction command:[@"sleep/" stringByAppendingString:tab.key]];
+    if (![tab.ram isEqual:@"⚠"]) [self add:menu text:sleepAction command:[@"sleep/" stringByAppendingString:tab.key]];
     [self add:menu text:localized(@"Reopen Closed Tab",@"닫은 탭 다시 열기") command:@"reopen"];
     [self add:menu text:localized(@"Close Tab",@"탭 닫기") command:tab.closeButton.identifier];
     return menu;
@@ -312,6 +312,10 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     FPCell *c=[self lookup:key];
     if (home) {
         if (ram) self.homeRAM=ram;
+        if (@available(macOS 11,*)) {
+            NSString *symbol=[self.homeRAM isEqual:@"⚠"] ? @"exclamationmark.triangle" : @"house";
+            self.home.image=[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+        }
         self.home.toolTip=[NSString stringWithFormat:@"%@   ⌘⇧H  ·  %@",localized(@"Home",@"홈"),self.homeRAM ?: @"—"];
     } else if (!c) {
         c=[FPCell new]; c.key=key; c.ram=@"—"; c.bordered=NO;

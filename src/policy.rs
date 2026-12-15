@@ -203,6 +203,9 @@ fn unload(w: &Tab, expected: &Url) {
 // infer saving from network idleness or the absence of an error banner.
 pub fn sleep_document(w: &Tab) {
     let app = w.app_handle();
+    if w.crashed() {
+        return;
+    }
     if w.sleeping() {
         let _ = strip::select(w);
         return;
@@ -235,7 +238,11 @@ pub fn sleep_document(w: &Tab) {
         ),
         &["Cancel", "Synced — Deep Sleep Now", "Synced — Sleep in 15 min"],
     );
-    if !matches!(choice, 1 | 2) || w.url().ok().as_ref() != Some(&url) || pinned(app, w.label()) {
+    if w.crashed()
+        || !matches!(choice, 1 | 2)
+        || w.url().ok().as_ref() != Some(&url)
+        || pinned(app, w.label())
+    {
         return;
     }
     if !picker::background(w, true) {
@@ -282,6 +289,9 @@ pub fn run_scheduled(app: &AppHandle) {
         let Some(w) = Tab::get(app, &id) else {
             continue;
         };
+        if w.downloading() {
+            continue;
+        }
         let action = timer_action(
             start.elapsed().as_secs(),
             picker::background(&w, false),
@@ -316,6 +326,8 @@ pub fn sweep(app: &AppHandle, manual: bool) {
     for w in Tab::all(app) {
         let id = w.label();
         if w.sleeping()
+            || w.crashed()
+            || w.downloading()
             || (!manual && strip::is_home(id))
             || pinned(app, id)
             || w.selected()
