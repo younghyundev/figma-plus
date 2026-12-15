@@ -13,6 +13,9 @@ extern "C" {
     fn fp_refresh_menu();
     fn fp_refresh_check(web: *mut c_void, selected: i32, toggle: i32) -> i32;
     fn fp_link_menu() -> i32;
+    fn fp_defer_wake(window: *mut c_void, key: *const c_char);
+    fn fp_korean() -> i32;
+    fn fp_figma_installed() -> i32;
     fn fp_forward_to_figma(url: *const c_char) -> i32;
     fn fp_install_service(open: extern "C" fn(*const c_char) -> i32);
     fn fp_install(
@@ -94,6 +97,11 @@ pub fn install(w: &tauri::Window) -> tauri::Result<()> {
     Ok(())
 }
 
+pub fn korean() -> bool {
+    // Foundation reads the preferred languages synchronously and returns a scalar.
+    unsafe { fp_korean() != 0 }
+}
+
 // AppKit lends the label while building the menu on the main thread.
 extern "C" fn menu_flags(label: *const c_char) -> i32 {
     if label.is_null() {
@@ -106,12 +114,11 @@ extern "C" fn menu_flags(label: *const c_char) -> i32 {
     let Some(tab) = Tab::get(app, id) else {
         return 0;
     };
-    let share = tab
-        .url()
-        .ok()
-        .and_then(|url| tabs::share_link(url, false))
-        .is_some();
-    i32::from(share) | (i32::from(tab.view().is_ok()) << 1)
+    let link = tab.url().ok().and_then(|url| tabs::share_link(url, false));
+    // AppKit queries NSWorkspace synchronously on the menu thread.
+    let figma = link.as_ref().and_then(crate::session::document).is_some()
+        && unsafe { fp_figma_installed() != 0 };
+    i32::from(link.is_some()) | (i32::from(tab.view().is_ok()) << 1) | (i32::from(figma) << 2)
 }
 
 fn share(tab: Option<&Tab>, browser: bool) {
@@ -149,6 +156,24 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     }
 }
 
+pub fn defer_wake(tab: &Tab) {
+    if let Ok(raw) = tab.window().ns_window() {
+        let key = CString::new(tab.label()).unwrap();
+        // On the main thread AppKit copies the key and keeps only a weak controller.
+        unsafe { fp_defer_wake(raw, key.as_ptr()) }
+    }
+}
+
+pub fn smoke_command(host: &tauri::Window, cmd: &str) {
+    let source = CString::new(host.label()).unwrap();
+    let command = CString::new(cmd).unwrap();
+    dispatch(source.as_ptr(), command.as_ptr());
+}
+
+fn should_wake(expected: &str, selected: &str, sleeping: bool) -> bool {
+    expected == selected && sleeping
+}
+
 fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let app = w.app_handle();
     let host = w.window();
@@ -172,10 +197,17 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
         }
     } else if let Some((op, label)) = cmd
         .split_once('/')
-        .filter(|(op, _)| matches!(*op, "copy" | "browser" | "reload" | "others"))
+        .filter(|(op, _)| matches!(*op, "copy" | "browser" | "figma" | "reload" | "others"))
     {
         if let Some(target) = menu_tab(label) {
             match op {
+                "figma" => {
+                    if let Some(url) = tabs::figma_link(target.url()?) {
+                        if !forward_to_figma(&url) {
+                            objc2_app_kit::NSBeep();
+                        }
+                    }
+                }
                 "others" => strip::close_others(&target)?,
                 // WKWebView is borrowed only during this main-thread callback.
                 "reload" => target
@@ -183,6 +215,11 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
                     .with_webview(|web| unsafe { fp_reload(web.inner().cast()) })?,
                 _ => share(Some(&target), op == "browser"),
             }
+        }
+    } else if let Some(expected) = cmd.strip_prefix("wake-selected/") {
+        // dispatch resolved the current selection in the original key window.
+        if should_wake(expected, w.label(), w.sleeping()) {
+            strip::select(w)?;
         }
     } else if cmd == "reload-crashed" && w.selected() && w.crashed() {
         w.wake(false)?;
@@ -480,4 +517,11 @@ impl CrashSmoke {
         }
         Ok(())
     }
+}
+
+#[test]
+fn delayed_wake_requires_the_same_sleeping_selection() {
+    assert!(should_wake("a", "a", true));
+    assert!(!should_wake("a", "b", true));
+    assert!(!should_wake("a", "a", false));
 }

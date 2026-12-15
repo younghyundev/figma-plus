@@ -6,6 +6,10 @@
 typedef void (*FPCommand)(const char *, const char *);
 static char toolbarKey;
 
+int fp_korean(void) {
+    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"];
+}
+
 static NSString *local(NSString *en, NSString *ko) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
 }
@@ -206,6 +210,16 @@ void fp_install(void *raw,const char *source,int (*flags)(const char *),FPComman
 
 static FPDesktop *controller(void *raw) {
     return objc_getAssociatedObject((__bridge NSWindow *)raw,&toolbarKey);
+}
+
+void fp_defer_wake(void *raw,const char *key) {
+    __weak FPDesktop *desktop=controller(raw);
+    NSString *command=[@"wake-selected/" stringByAppendingString:[NSString stringWithUTF8String:key]];
+    // Default-mode timers wait for AppKit to finish tracking the button or drag.
+    [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:NO block:^(__unused NSTimer *timer) {
+        FPDesktop *d=desktop;
+        if (d.window.isKeyWindow && d.send) d.send(d.source.UTF8String,command.UTF8String);
+    }];
 }
 
 void fp_update(void *raw,const char *idStr,const char *title,const char *icon,const char *ram,int active){

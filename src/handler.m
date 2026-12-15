@@ -9,6 +9,10 @@ static NSURL *originalApp(void) {
     return [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.figma.Desktop"];
 }
 
+int fp_figma_installed(void) {
+    return originalApp()!=nil;
+}
+
 static NSURL *currentHandler(void) {
     return [NSWorkspace.sharedWorkspace URLForApplicationToOpenURL:
             [NSURL URLWithString:@"figma://design/Example"]];

@@ -76,8 +76,10 @@ pub fn order(app: &AppHandle) -> Vec<String> {
         .collect()
 }
 pub fn all_tabs(app: &AppHandle) -> Vec<String> {
-    let state = app.state::<State>();
-    let model = state.lock().unwrap();
+    ordered_tabs(&app.state::<State>().lock().unwrap())
+}
+
+fn ordered_tabs(model: &Model) -> Vec<String> {
     let mut groups: Vec<_> = model.groups.iter().collect();
     groups.sort_by_key(|(id, _)| **id != model.focused);
     groups
@@ -126,9 +128,13 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
                 let _ = fit(&w);
             }
         }
-        WindowEvent::Focused(true) => app.state::<State>().lock().unwrap().focused = id.clone(),
+        WindowEvent::Focused(true) => {
+            app.state::<State>().lock().unwrap().focused = id.clone();
+            if let Some(tab) = menu_source(&app, &id).filter(Tab::sleeping) {
+                desktop::defer_wake(&tab);
+            }
+        }
         WindowEvent::CloseRequested { .. } => {
-            tabs::snapshot(&app);
             if app.windows().len() > 1 {
                 for key in group(&app, &id).order {
                     if let Some(w) = Tab::get(&app, &key) {
@@ -143,27 +149,42 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
                         );
                     }
                 }
+                policy::history::save_closed(&app);
+            } else {
+                tabs::snapshot(&app);
             }
         }
         WindowEvent::Destroyed => {
             crate::export::window_closed(&app, &id);
             crate::preload::destroyed(&app, &id);
-            let state = app.state::<State>();
-            let mut model = state.lock().unwrap();
-            if let Some(g) = model.groups.remove(&id) {
-                for key in g.order {
-                    model.titles.remove(&key);
-                    Tab::forget(&app, &key);
-                }
-            }
-            if model.focused == id {
-                model.focused = model.groups.keys().next().cloned().unwrap_or_default();
-            }
+            forget_host(&app, &id);
+            tabs::snapshot(&app);
         }
         _ => (),
     });
     Ok(host)
 }
+pub(crate) fn forget_host(app: &AppHandle, id: &str) {
+    let state = app.state::<State>();
+    let removed = state.lock().unwrap().remove_host(id);
+    for key in removed {
+        Tab::forget(app, &key);
+    }
+}
+
+impl Model {
+    fn remove_host(&mut self, id: &str) -> Vec<String> {
+        let removed = self.groups.remove(id).unwrap_or_default().order;
+        for key in &removed {
+            self.titles.remove(key);
+        }
+        if self.focused == id {
+            self.focused = self.groups.keys().next().cloned().unwrap_or_default();
+        }
+        removed
+    }
+}
+
 pub fn active(app: &AppHandle) -> Option<Tab> {
     let label = group(app, &focused(app)).active;
     Tab::get(app, &label)
@@ -194,6 +215,31 @@ pub fn register(w: &Tab, deferred: bool) -> tauri::Result<()> {
         select(w)
     }
 }
+// Only for a newly restored host. Leave focus and the webview registry alone.
+pub fn select_placeholder(host: &tauri::Window) -> tauri::Result<()> {
+    let app = host.app_handle();
+    let first = app
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .select_placeholder(host.label());
+    if let Some((id, title)) = first {
+        if let Some(tab) = Tab::get(app, &id) {
+            host.set_title(&title)?;
+            desktop::update(&tab, None);
+        }
+    }
+    Ok(())
+}
+
+impl Model {
+    fn select_placeholder(&mut self, host: &str) -> Option<(String, String)> {
+        let id = self.groups.get_mut(host)?.select_first()?;
+        let title = self.titles.get(&id)?.clone();
+        Some((id, title))
+    }
+}
+
 pub fn select(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let host = w.window();
@@ -207,7 +253,8 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
         view.show()?;
         Some(view)
     };
-    if let Some(old) = previous.filter(|t| t.label() != w.label() && !t.crashed()) {
+    if let Some(old) = previous.filter(|t| t.label() != w.label() && !t.crashed() && !t.sleeping())
+    {
         let old_view = old.view()?;
         old_view.hide()?;
         desktop::refresh_rate(&old_view, false);
@@ -217,10 +264,7 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
         let mut model = state.lock().unwrap();
         model.focused = host.label().into();
         let group = model.groups.entry(host.label().into()).or_default();
-        group.active = w.label().into();
-        if !is_home(w.label()) {
-            group.last_document = group.active.clone();
-        }
+        group.select(w.label());
     }
     if host.is_minimized()? {
         host.unminimize()?;
@@ -295,7 +339,10 @@ fn cascade_source<'a, T>(windows: &'a HashMap<String, T>, focused: &str) -> Opti
     windows.get(focused).or_else(|| windows.values().next())
 }
 
-fn offset_host(app: &AppHandle, source: Option<&tauri::Window>) -> tauri::Result<tauri::Window> {
+pub fn offset_host(
+    app: &AppHandle,
+    source: Option<&tauri::Window>,
+) -> tauri::Result<tauri::Window> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let id = format!(
         "window-{}",
@@ -392,27 +439,22 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
         }
         return Err(err);
     }
-    {
+    let successor = {
         let state = app.state::<State>();
         let mut model = state.lock().unwrap();
         let previous = model.groups.get_mut(source.label()).unwrap();
-        previous.order.retain(|id| id != w.label());
-        if previous.active == w.label() {
-            previous.active.clear();
-        }
+        let successor = previous.detach(w.label());
         model
             .groups
             .get_mut(dest.label())
             .unwrap()
             .order
             .push(w.label().into());
-    }
+        successor
+    };
     desktop::remove(&source, w.label());
-    if old.active == w.label() && old.order.len() > 1 {
-        let i = old.order.iter().position(|id| id == w.label()).unwrap();
-        if let Some(next) = Tab::get(app, &old.order[(i + 1) % old.order.len()]) {
-            select(&next)?;
-        }
+    if let Some(next) = successor.and_then(|id| Tab::get(app, &id)) {
+        select(&next)?;
     }
     dest.show()?;
     select(w)?;
@@ -423,6 +465,32 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
     Ok(())
 }
 impl Group {
+    fn select(&mut self, id: &str) {
+        self.active = id.into();
+        if !is_home(id) {
+            self.last_document = id.into();
+        }
+    }
+
+    fn select_first(&mut self) -> Option<String> {
+        let first = self.order.first()?.clone();
+        self.select(&first);
+        Some(first)
+    }
+
+    fn detach(&mut self, id: &str) -> Option<String> {
+        let index = self.order.iter().position(|key| key == id)?;
+        self.order.remove(index);
+        if self.active != id {
+            return None;
+        }
+        self.active.clear();
+        self.order
+            .get(index)
+            .or_else(|| self.order.first())
+            .cloned()
+    }
+
     fn can_transfer(&self, id: &str, destination: Option<&str>) -> bool {
         !is_home(id)
             && (destination.is_some() || self.order.len() >= 2)
@@ -457,6 +525,92 @@ impl Group {
 mod tests {
     use super::*;
     #[test]
+    fn restored_selection_tracks_the_first_document_across_home() {
+        let mut group = Group::default();
+        assert_eq!(group.select_first(), None);
+        group.register("a");
+        group.register("b");
+        assert_eq!(group.select_first().as_deref(), Some("a"));
+        assert_eq!(group.active, "a");
+        group.select("home-window");
+        assert_eq!(group.last_document, "a");
+    }
+
+    #[test]
+    fn removing_focused_fixture_before_destroyed_restores_workspace() {
+        let mut model = Model {
+            focused: "window-2".into(),
+            ..Default::default()
+        };
+        model.groups.entry("workspace".into()).or_default();
+        let group = model.groups.entry("window-2".into()).or_default();
+        group.register("D");
+        group.register("C");
+        group.register("A");
+        group.select("A");
+        assert_eq!(model.remove_host("window-2"), ["D", "C", "A"]);
+        assert_eq!(model.focused, "workspace");
+        assert!(ordered_tabs(&model).is_empty());
+        model.groups.get_mut("workspace").unwrap().register("a");
+        assert!(model.remove_host("window-2").is_empty());
+        assert_eq!(ordered_tabs(&model), ["a"]);
+    }
+
+    #[test]
+    fn closing_window_leaves_only_surviving_tabs_for_capture() {
+        let mut model = Model {
+            focused: "closing".into(),
+            ..Default::default()
+        };
+        model
+            .groups
+            .entry("closing".into())
+            .or_default()
+            .register("pinned");
+        model
+            .groups
+            .entry("other".into())
+            .or_default()
+            .register("kept");
+        assert_eq!(ordered_tabs(&model), ["pinned", "kept"]);
+        model.remove_host("closing");
+        assert_eq!(ordered_tabs(&model), ["kept"]);
+        model.remove_host("other");
+        assert!(ordered_tabs(&model).is_empty());
+    }
+
+    #[test]
+    fn placeholder_uses_first_tab_title_without_taking_focus() {
+        let mut model = Model {
+            focused: "workspace".into(),
+            ..Default::default()
+        };
+        let group = model.groups.entry("background".into()).or_default();
+        group.register("first");
+        group.register("second");
+        for title in ["Tab 1", "★ Tab 1"] {
+            model.titles.insert("first".into(), title.into());
+            assert_eq!(
+                model.select_placeholder("background"),
+                Some(("first".into(), title.into()))
+            );
+            assert_eq!(model.focused, "workspace");
+        }
+    }
+
+    #[test]
+    fn focused_window_precedes_other_groups() {
+        let mut model = Model {
+            focused: "z".into(),
+            ..Default::default()
+        };
+        for (host, tab) in [("a", "one"), ("z", "three"), ("z", "two")] {
+            model.groups.entry(host.into()).or_default().register(tab);
+        }
+        assert_eq!(ordered_tabs(&model), ["three", "two", "one"]);
+    }
+
+    #[test]
     fn cascade_uses_a_live_window_when_available() {
         let mut windows = HashMap::new();
         assert_eq!(cascade_source(&windows, "gone"), None);
@@ -473,6 +627,19 @@ mod tests {
         group.register("second");
         assert!(group.can_transfer("first", None));
         assert!(group.can_transfer("second", None));
+    }
+
+    #[test]
+    fn detaching_selected_tab_selects_the_remaining_document() {
+        let mut group = Group::default();
+        group.register("a");
+        group.register("b");
+        group.select("b");
+        let next = group.detach("b").unwrap();
+        group.select(&next);
+        assert_eq!(group.order, ["a"]);
+        assert_eq!(group.active, "a");
+        assert_eq!(group.last_document, "a");
     }
 
     #[test]
