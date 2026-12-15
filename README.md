@@ -4,7 +4,7 @@ Unofficial macOS prototype for checking the Figma web editor in Tauri 2 and WKWe
 
 ## Run locally
 
-Install Xcode Command Line Tools and a current Rust toolchain with Cargo. Run these commands at the repository root.
+Install Xcode Command Line Tools and Rust with Cargo through rustup. The `rust-toolchain.toml` file pins Rust 1.100.1, clippy and rustfmt. rustup selects the toolchain automatically. Run these commands at the repository root.
 
 ```sh
 cargo run --release --locked
@@ -13,7 +13,7 @@ sh package.sh
 open 'target/release/figma-plus.app'
 ```
 
-The optional argument accepts a Figma HTTPS link, including a design file. The script creates an ad hoc signed app for local testing only. It is not notarized.
+The optional argument accepts a Figma HTTPS link, including a design file. The script builds for macOS 12.0 or later and sets the same minimum version in Info.plist. It creates an ad hoc signed app for local testing only. The app is not notarized.
 
 ## Desktop controls in 0.5
 
@@ -94,7 +94,15 @@ Navigation is limited to HTTPS on figma.com and www.figma.com. This does not fil
 
 For an editor smoke test, sign in using an available first-party flow and open a disposable design. Check zoom, pan, text input including Korean, undo, copy and paste, then reload and verify persistence. Avoid editing shared work during testing.
 
+## Release
+
+Run `sh release.sh` to extract a clean copy of a commit and build a Universal app for Apple Silicon and Intel. The script runs smoke tests for both architectures when the host can run them, then writes a DMG and SHA-256 checksum to `target/dist/<tag>/` (for example, `target/dist/v0.8.0/`). It installs the other Rust target with `rustup target add` if needed. Intel smoke tests on Apple Silicon require Rosetta. The app is ad hoc signed and not notarized.
+
+Use `--commit <rev>` to select a commit (default: HEAD), `--skip-smoke` to skip smoke tests and `--notes <file>` to select release notes. Add `--publish` to publish with `gh`. Run the script from the repository root or a subfolder. Relative `--notes` paths are resolved from the current directory. Publishing requires a readable, non-empty notes file, a commit on the latest `origin/main`, and no remote tag or release with the same tag. Without `--publish`, the script prints a `gh release create` command with absolute paths.
+
 ## Verification
+
+CI runs on a macOS runner for pull requests targeting `main`, manual runs, and pushes to `main` that change `Cargo.lock`, `rust-toolchain.toml` or the workflow. These pushes populate the cache for pull requests. It checks formatting, clippy, tests, `package.sh` and extension script syntax. Pull requests that change only Markdown files are skipped. CI does not run smoke tests because they need a window and network access.
 
 ```sh
 cargo fmt --check
