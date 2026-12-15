@@ -5,7 +5,9 @@ fn main() {
     println!("cargo:rerun-if-changed=src/desktop.m");
     println!("cargo:rerun-if-changed=src/strip.h");
     println!("cargo:rerun-if-changed=src/strip.m");
+    println!("cargo:rerun-if-changed=src/refresh.m");
     cc::Build::new()
+        .file("src/refresh.m")
         .file("src/native.m")
         .file("src/handler.m")
         .file("src/desktop.m")
