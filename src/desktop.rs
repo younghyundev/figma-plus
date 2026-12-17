@@ -5,7 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
-static APP: OnceLock<AppHandle> = OnceLock::new();
+pub(crate) static APP: OnceLock<AppHandle> = OnceLock::new();
 extern "C" {
     fn fp_crash_screen(window: *mut c_void, show: i32);
     fn fp_check_crash(window: *mut c_void) -> i32;

@@ -11,6 +11,7 @@ fn allowed(url: &Url) -> bool {
 }
 
 mod bench;
+mod controls;
 mod desktop;
 mod export;
 mod links;
@@ -62,7 +63,13 @@ fn build_tab(
     Ok(tab)
 }
 
-fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result<tauri::Webview> {
+fn create_view(
+    tab: &Tab,
+    url: Url,
+    probe: bool,
+    private: bool,
+    focus: bool,
+) -> tauri::Result<tauri::Webview> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let label = format!("view-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let host = tab.window();
@@ -108,7 +115,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
         .incognito(private)
         .disable_drag_drop_handler()
         .on_download(move |view, event| export::handle(&owner, &view, event))
-        .focused(!parked)
+        .focused(!parked && focus)
         .on_navigation(move |url| {
             if home && session::document(url).is_some() {
                 navigate(url.clone());
@@ -159,7 +166,7 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
                 }
             }
         });
-    host.add_child(
+    let view = host.add_child(
         builder,
         tauri::LogicalPosition::new(
             0.,
@@ -170,7 +177,9 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             },
         ),
         strip::size(&host)?,
-    )
+    )?;
+    controls::attach(&view)?;
+    Ok(view)
 }
 
 fn main() {
@@ -213,6 +222,7 @@ fn main() {
             app.manage(export::Downloads::default());
             app.manage(export::Smoke::new(smoke)?);
             if !smoke && !probe && !bench { export::cleanup(); }
+            controls::configure(smoke || probe || bench);
             strip::create(&handle)?;
             if bench {
                 bench::start(handle);
@@ -239,7 +249,7 @@ fn main() {
                     let Ok((home_window, background)) = started.recv() else { return };
                     let (check, result) = std::sync::mpsc::channel();
                     let mut smoke_test = desktop::CrashSmoke::default();
-                    for step in -4i32..13 {
+                    for step in -4i32..16 {
                         let (done, next) = std::sync::mpsc::channel();
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -264,7 +274,8 @@ fn main() {
                                 let step = step as usize;
                                 if step > 4 {
                                     if step <= 7 { preload::smoke(&app,step).unwrap(); }
-                                    smoke_test.step(&app, step).unwrap();
+                                    if step <= 12 { smoke_test.step(&app, step).unwrap(); }
+                                    if step >= 12 { controls::smoke(&app, step); }
                                     done.send(smoke_test).unwrap();
                                     return;
                                 }
@@ -452,6 +463,10 @@ fn main() {
                 assert!(desktop::install_link_menu());
                 eprintln!("Figma handler menu installed without changing defaults");
             }
+            if matches!(event, tauri::RunEvent::Ready) && !bench {
+                if !smoke && !probe && !desktop::install_link_menu() { eprintln!("Could not install Figma links menu"); }
+                controls::install();
+            }
             if probe || smoke || bench {
                 return;
             }
@@ -459,7 +474,6 @@ fn main() {
                 tauri::RunEvent::Ready => {
                     ready = true;
                     desktop::install_service();
-                    if !desktop::install_link_menu() { eprintln!("Could not install Figma links menu"); }
                 }
                 tauri::RunEvent::Opened { urls } => incoming.extend(urls),
                 tauri::RunEvent::ExitRequested { .. } => tabs::snapshot(app),

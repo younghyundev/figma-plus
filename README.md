@@ -23,6 +23,14 @@ The title bar also lets you search tabs, open a copied link and create a new Fil
 
 Rust manages the session and tab actions. AppKit draws the desktop controls. WKWebView still runs the Figma editor and cloud file browser.
 
+## Updates and troubleshooting
+
+Choose **figma-plus → Check for Updates…** to check manually. At launch and every three hours, figma-plus sends one anonymous GET request to the [public Gist](https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json). It sends no cookies, account details, device ID or installed version. The app compares versions locally. Automatic checks show no alerts. When a newer version is available, click **Update** in the tab bar. Sign in to GitHub in your default browser with access to the private repository, then download and install the DMG.
+
+**View → Interface Scale** changes the size of web content in every window, including private windows. Press ⇧⌘⌥= to enlarge it, ⇧⌘⌥− to shrink it or ⇧⌘⌥0 to reset it to 100%. The app remembers the setting (25% to 500%). The native tab bar stays the same size.
+
+Choose **Help → Troubleshooting → Reload All Tabs** after Figma finishes syncing. Unsynced edits may be lost. Once you confirm, the app clears WebKit’s memory and disk HTTP caches and reloads up to two tabs at a time across all windows, starting with the selected tabs. This includes Home, the new file chooser and crashed tabs. Sleeping tabs and tabs waiting to restore stay unloaded. Cookies and local storage are preserved.
+
 ## Native tabs
 
 | Shortcut | Action |
@@ -100,7 +108,7 @@ For an editor smoke test, sign in using an available first-party flow and open a
 
 Run `sh release.sh` to extract a clean copy of a commit and build a Universal app for Apple Silicon and Intel. The script runs smoke tests for both architectures when the host can run them, then writes a DMG and SHA-256 checksum to `target/dist/<tag>/` (for example, `target/dist/v0.8.0/`). It installs the other Rust target with `rustup target add` if needed. Intel smoke tests on Apple Silicon require Rosetta. The app is ad hoc signed and not notarized.
 
-Use `--commit <rev>` to select a commit (default: HEAD), `--skip-smoke` to skip smoke tests and `--notes <file>` to select release notes. Add `--publish` to publish with `gh`. Run the script from the repository root or a subfolder. Relative `--notes` paths are resolved from the current directory. Publishing requires a readable, non-empty notes file, a commit on the latest `origin/main`, and no remote tag or release with the same tag. Without `--publish`, the script prints a `gh release create` command with absolute paths.
+Use `--commit <rev>` to select a commit (default: HEAD), `--skip-smoke` to skip smoke tests and `--notes <file>` to select release notes. Add `--publish` to publish with `gh`. Run the script from the repository root or a subfolder. Relative `--notes` paths are resolved from the current directory. Publishing requires a readable, non-empty notes file, a commit on the latest `origin/main`, and no remote tag or release with the same tag. After publishing, the script updates `latest.json` in the public Gist and verifies the result. This requires Gist write access and Python 3. If the update fails, the release stays published and the script prints the commands to retry. Without `--publish`, it prints the release and Gist commands without running them.
 
 ## Verification
 

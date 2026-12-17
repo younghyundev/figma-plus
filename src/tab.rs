@@ -29,6 +29,18 @@ pub struct Tab {
     host: Window,
 }
 
+fn focus_on_wake(background: bool, crashed: bool, selected: bool) -> bool {
+    !background && (!crashed || selected)
+}
+
+#[test]
+fn batch_reload_never_focuses_crashed_tabs() {
+    for selected in [true, false] {
+        assert!(!focus_on_wake(true, true, selected));
+        assert_eq!(focus_on_wake(false, true, selected), selected);
+    }
+}
+
 impl Tab {
     pub fn new(host: &Window, url: Url, private: bool, home: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -203,7 +215,21 @@ impl Tab {
         }
         self.view()?.url()
     }
+    pub fn original_url(&self) -> tauri::Result<Url> {
+        let registry = self.host.state::<Registry>();
+        let records = registry.lock().unwrap();
+        match records.get(&self.id).map(|r| &r.page) {
+            Some(Page::Live(_, url)) => Ok(url.clone()),
+            _ => Err(tauri::Error::WebviewNotFound),
+        }
+    }
     pub fn wake(&self, probe: bool) -> tauri::Result<Webview> {
+        self.wake_inner(probe, false)
+    }
+    pub fn wake_for_reload(&self) -> tauri::Result<Webview> {
+        self.wake_inner(false, true)
+    }
+    fn wake_inner(&self, probe: bool, background: bool) -> tauri::Result<Webview> {
         let registry = self.host.state::<Registry>();
         let target = {
             let records = registry.lock().unwrap();
@@ -217,7 +243,13 @@ impl Tab {
             return self.view();
         };
         // Keep the saved address until creation succeeds, so a failure can be retried.
-        let view = crate::create_view(self, url.clone(), probe, private)?;
+        let crashed = self.crashed();
+        let focus = focus_on_wake(
+            background,
+            crashed,
+            crashed && strip::Caption::selected(self),
+        );
+        let view = crate::create_view(self, url.clone(), probe, private, focus)?;
         registry
             .lock()
             .unwrap()
