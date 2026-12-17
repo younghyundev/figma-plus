@@ -16,6 +16,7 @@ pub struct Model {
 struct Group {
     pub active: String,
     last_document: String,
+    selection: std::collections::HashSet<String>,
     sets: Vec<groups::TabGroup>,
     members: HashMap<String, String>,
     pub order: Vec<String>,
@@ -72,18 +73,15 @@ pub fn focused(app: &AppHandle) -> String {
 pub fn is_home(id: &str) -> bool {
     id.starts_with("home-")
 }
-pub fn order(app: &AppHandle) -> Vec<String> {
-    group(app, &focused(app))
+pub fn order(app: &AppHandle, host: &str) -> Vec<String> {
+    group(app, host)
         .order
         .into_iter()
         .filter(|id| !is_home(id))
         .collect()
 }
-pub fn numbered(app: &AppHandle, index: usize) -> Option<String> {
-    group(app, &focused(app))
-        .visible_documents()
-        .nth(index)
-        .cloned()
+pub fn numbered(app: &AppHandle, host: &str, index: usize) -> Option<String> {
+    group(app, host).visible_documents().nth(index).cloned()
 }
 pub fn all_tabs(app: &AppHandle) -> Vec<String> {
     ordered_tabs(&app.state::<State>().lock().unwrap())
@@ -198,7 +196,10 @@ impl Model {
 }
 
 pub fn active(app: &AppHandle) -> Option<Tab> {
-    let label = group(app, &focused(app)).active;
+    active_in(app, &focused(app))
+}
+pub fn active_in(app: &AppHandle, host: &str) -> Option<Tab> {
+    let label = group(app, host).active;
     Tab::get(app, &label)
 }
 pub fn size(host: &tauri::Window) -> tauri::Result<LogicalSize<f64>> {
@@ -293,10 +294,6 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     }
     desktop::crash_screen(w)?;
     view.map_or(Ok(()), |v| v.set_focus())
-}
-pub fn cycle(app: &AppHandle, by: isize) -> tauri::Result<()> {
-    let Some(w) = active(app) else { return Ok(()) };
-    cycle_from(&w, by)
 }
 pub fn cycle_from(w: &Tab, by: isize) -> tauri::Result<()> {
     let app = w.app_handle();

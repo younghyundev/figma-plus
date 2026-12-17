@@ -1,5 +1,5 @@
 use crate::strip::{self, Caption};
-use crate::{allowed, open, policy, session, Tab, Url, HOME};
+use crate::{allowed, open_in, policy, session, Tab, Url, HOME};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSScreen};
 use objc2_foundation::{MainThreadMarker, NSRect};
 use tauri::{
@@ -126,7 +126,10 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     if id == "find" {
         return crate::picker::find(app);
     }
-    let current = strip::active(app);
+    action_in(app, id, &strip::focused(app))
+}
+pub fn action_in(app: &AppHandle, id: &str, host: &str) -> tauri::Result<()> {
+    let current = strip::active_in(app, host);
     if matches!(id, "home" | "back" | "forward") {
         if let Some(w) = current {
             match id {
@@ -147,7 +150,7 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
         return Ok(());
     }
     if matches!(id, "reopen" | "pin" | "memory" | "budget" | "sleep") {
-        return policy::action(app, current, id);
+        return policy::action(app, current, id, host);
     }
     if id == "new-tab" {
         if let Some(w) = current {
@@ -164,11 +167,11 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
             objc2_app_kit::NSBeep();
             return Ok(());
         };
-        open(app, link, false, false)?;
+        open_in(app, host, link, false, false)?;
     } else if let Some(w) = current {
         match id {
-            "next-tab" => strip::cycle(app, 1)?,
-            "prev-tab" => strip::cycle(app, -1)?,
+            "next-tab" => strip::cycle_from(&w, 1)?,
+            "prev-tab" => strip::cycle_from(&w, -1)?,
             "close-tab" => strip::close(&w)?,
             _ => {
                 if let Some(i) = id
@@ -176,7 +179,7 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
                     .and_then(|s| s.parse::<usize>().ok())
                     .and_then(|n| n.checked_sub(1))
                 {
-                    let label = strip::numbered(app, i);
+                    let label = strip::numbered(app, host, i);
                     if let Some(t) = label.and_then(|id| Tab::get(app, &id)) {
                         strip::select(&t)?
                     }
@@ -378,125 +381,37 @@ pub fn snapshot(app: &AppHandle) {
     }
 }
 
-// Use temporary private hosts so the rest of smoke starts with an empty workspace.
-fn smoke_windows(app: &AppHandle) -> tauri::Result<()> {
-    let source = app.get_window("workspace").unwrap();
-    assert!(Tab::all(app).is_empty());
-    let views = app.webviews().len();
-    let mut saved = Vec::new();
-    for keys in [["B", "A"], ["D", "C"]] {
-        let host = strip::offset_host(app, Some(&source))?;
-        host.set_size(tauri::LogicalSize::new(760 + 40 * saved.len() as i32, 520))?;
-        let urls = keys.map(|key| {
-            (
-                Url::parse(&format!("https://www.figma.com/design/{key}")).unwrap(),
-                false,
-            )
-        });
-        placeholders(&host, urls.into(), 1, true)?;
-        saved.push(host);
-    }
-    assert!(capture(app, false).is_none());
-    let text = capture(app, true).unwrap();
-    let windows = session::parse(&text);
-    assert_eq!(windows.len(), 2);
-    for (window, host) in windows.iter().zip(&saved) {
-        assert_eq!(window.frame, Some(frame(host)?));
-    }
-    assert_eq!(
-        windows
-            .iter()
-            .flat_map(|w| w.tabs.iter().map(|(url, _)| url.path()))
-            .collect::<Vec<_>>(),
-        ["/design/B", "/design/A", "/design/D", "/design/C"]
-    );
-    // Finish cleanup in this event turn, before Destroyed and Focused arrive.
-    for (index, host) in saved.into_iter().enumerate() {
-        host.destroy()?;
-        strip::forget_host(app, host.label());
-        assert_eq!(
-            capture(app, true),
-            (index == 0).then(|| session::encode(&windows[1..]))
-        );
-    }
-    let mut restored = Vec::new();
-    for window in windows {
-        restored.push(background(
-            restored.last().unwrap_or(&source),
-            window,
-            true,
-        )?);
-    }
-    assert_eq!(capture(app, true).as_deref(), Some(text.as_str()));
-    assert_eq!(app.webviews().len(), views);
-    for tab in Tab::all(app) {
-        assert!(tab.sleeping() && tab.view().is_err());
-    }
-    use crate::desktop::smoke_command;
-    let [from, to] = &restored[..] else {
-        unreachable!()
-    };
-    let first = strip::menu_source(app, from.label()).unwrap();
-    let target = strip::menu_source(app, to.label()).unwrap();
-    assert_eq!(first.url()?.path(), "/design/B");
-    assert_eq!(target.url()?.path(), "/design/D");
-    assert!(first.selected() && target.selected());
-    assert_eq!(from.title()?, "Tab 1");
-    assert_eq!(to.title()?, "Tab 1");
-    smoke_command(from, &format!("pin/{}", first.label()));
-    assert!(policy::pinned(app, first.label()));
-    assert_eq!(from.title()?, "★ Tab 1");
-    assert_eq!(app.webviews().len(), views);
-    let moved = Tab::all(app)
-        .into_iter()
-        .find(|t| t.url().unwrap().path() == "/design/A")
-        .unwrap();
-    smoke_command(from, &format!("wake-selected/{}", moved.label()));
-    assert!(first.sleeping() && moved.sleeping());
-    smoke_command(from, &format!("join/{}/{}", moved.label(), target.label()));
-    assert_eq!(moved.window().label(), to.label());
-    assert!(moved.selected() && moved.view().is_ok());
-    // Deliver the pending focus command after the incoming tab took selection.
-    smoke_command(to, &format!("wake-selected/{}", target.label()));
-    assert!(target.sleeping() && first.sleeping() && moved.selected());
-    assert_eq!(app.webviews().len(), views + 1);
-    source.set_focus()?;
-    moved.view()?.close()?;
-    for tab in Tab::all(app) {
-        policy::forget(app, tab.label(), None);
-    }
-    for host in restored {
-        host.destroy()?;
-        strip::forget_host(app, host.label());
-    }
-    assert_eq!(strip::focused(app), source.label());
-    assert!(strip::all_tabs(app).is_empty());
-    eprintln!("Private window frames, tab order and lazy restore OK");
-    Ok(())
-}
-
+#[path = "smoke_windows.rs"]
+mod windows;
 pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
-    smoke_windows(app)?;
-    let a = open(app, Url::parse(HOME).unwrap(), false, true)?;
-    let b = open(app, Url::parse(HOME).unwrap(), false, true)?;
+    windows::smoke_windows(app)?;
+    let workspace = app.get_window("workspace").unwrap();
+    let a = crate::build_tab(&workspace, Url::parse(HOME).unwrap(), false, true, false)?;
+    let b = crate::build_tab(&workspace, Url::parse(HOME).unwrap(), false, true, false)?;
     assert_eq!(app.webviews().len(), 2);
     strip::transfer(&b, None)?;
     assert_ne!(a.window().label(), b.window().label());
     assert!(a.selected() && b.selected());
-    assert_eq!(strip::order(app), [b.label()]);
+    assert_eq!(strip::order(app, b.window().label()), [b.label()]);
     assert_eq!(b.view()?.window().label(), b.window().label());
     strip::transfer(&b, Some(a.label()))?;
     assert_eq!(a.window().label(), b.window().label());
-    assert_eq!(strip::order(app), [a.label(), b.label()]);
+    assert_eq!(
+        strip::order(app, b.window().label()),
+        [a.label(), b.label()]
+    );
     assert!(!a.selected() && b.selected());
     eprintln!("Live tab detach and rejoin OK");
     strip::groups::smoke(&a, &b)?;
     new_file(&b)?;
-    let chooser = strip::active(app).unwrap();
+    let chooser = strip::active_in(app, "workspace").unwrap();
     assert!(chooser.private() && chooser.new_file_page());
     assert_ne!(chooser.label(), b.label());
-    action(app, "new-tab")?;
-    assert_eq!(strip::active(app).unwrap().label(), chooser.label());
+    action_in(app, "new-tab", "workspace")?;
+    assert_eq!(
+        strip::active_in(app, "workspace").unwrap().label(),
+        chooser.label()
+    );
     assert_eq!(app.webviews().len(), 3);
     strip::close(&chooser)?;
     eprintln!("New file button and shortcut reuse the same private chooser OK");
@@ -534,7 +449,7 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
 pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<()> {
     let url = tab.url()?;
     assert_eq!(url.path(), "/design/SleepFixture/Name");
-    let order = strip::order(app);
+    let order = strip::order(app, tab.window().label());
     let view = tab.view()?.label().to_owned();
     assert!(!visible.sleep(&visible.url()?)?);
     policy::pin(tab, true);
@@ -553,7 +468,7 @@ pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<(
             );
         });
     }
-    assert_eq!(order, strip::order(app));
+    assert_eq!(order, strip::order(app, tab.window().label()));
     assert_eq!(name, tab.title()?);
     assert_eq!(tab.url()?, url);
     assert_eq!(

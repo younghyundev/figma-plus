@@ -197,8 +197,8 @@ fn controls_failure(code: i32) -> String {
     reason.to_owned()
 }
 
-pub fn smoke(app: &crate::AppHandle, step: usize) {
-    let active = strip::active(app).unwrap();
+pub fn smoke(app: &crate::AppHandle, step: usize, host: &str) {
+    let active = strip::active_in(app, host).unwrap();
     if step == 12 {
         let sleeper = Tab::new(
             &active.window(),
@@ -210,7 +210,7 @@ pub fn smoke(app: &crate::AppHandle, step: usize) {
         sleeper.wake(false).unwrap().hide().unwrap();
         return;
     }
-    let last = strip::order(app).pop().unwrap();
+    let last = strip::order(app, host).pop().unwrap();
     let sleeper = Tab::get(app, &last).unwrap();
     if step == 13 {
         // Signed-out fixtures can redirect away from Files.
@@ -224,7 +224,7 @@ pub fn smoke(app: &crate::AppHandle, step: usize) {
     if step == 14 {
         assert!(sleeper.sleep(&sleeper.url().unwrap()).unwrap());
         assert!(Tab::all(app).iter().filter(|t| t.view().is_ok()).count() > 2);
-        crate::preload::smoke_park(app);
+        crate::preload::smoke_park(&active);
         active
             .view()
             .unwrap()

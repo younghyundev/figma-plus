@@ -71,7 +71,9 @@ static NSDictionary *attributes(void) {
 @property(strong) FPGroupPanel *popup;
 @property(strong) id outsideMonitor;
 @property(copy) NSString *originalName;
-@property NSPoint editorAnchor;
+@property NSPoint editorAnchor,start;
+@property CGFloat grab;
+@property BOOL trackingClick;
 @end
 @implementation FPGroupHeader
 - (CGFloat)labelWidth { return MIN(200,ceil([self.name sizeWithAttributes:attributes()].width)+30); }
@@ -83,10 +85,18 @@ static NSDictionary *attributes(void) {
 - (void)drawRect:(NSRect)dirty {
     BOOL dark=[[self.effectiveAppearance bestMatchFromAppearancesWithNames:
         @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
+    if (self.dragging) {
+        [[NSColor colorWithWhite:(dark ? 56 : 245)/255. alpha:1] setFill];
+        NSRectFill(self.bounds);
+    }
     [palette(self.color,dark) setFill];
     NSColor *border=[NSColor.labelColor colorWithAlphaComponent:.14];
     if (self.expanded) {
         NSRectFill(self.bounds);
+        if (!self.activeGroup && !self.popup && [self.strip hoveringGroup:self]) {
+            [[NSColor.labelColor colorWithAlphaComponent:.08] setFill];
+            NSRectFillUsingOperation(self.bounds,NSCompositingOperationSourceOver);
+        }
         [border setFill];
         NSRectFillUsingOperation(NSMakeRect(0,0,NSWidth(self.bounds),1),NSCompositingOperationSourceOver);
         NSRectFillUsingOperation(NSMakeRect(NSWidth(self.bounds)-1,0,1,38),NSCompositingOperationSourceOver);
@@ -112,10 +122,36 @@ static NSDictionary *attributes(void) {
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)mouseDown:(NSEvent *)event {
+    [self.strip clearSelection];
     if (event.modifierFlags & NSEventModifierFlagControl) [self editGroup];
-    else [self send:@"toggle"];
+    else {
+        self.trackingClick=YES;
+        self.start=event.locationInWindow;
+        self.grab=[self convertPoint:self.start fromView:nil].x;
+    }
 }
-- (void)rightMouseDown:(NSEvent *)event { [self editGroup]; }
+- (void)mouseDragged:(NSEvent *)event {
+    if (!self.trackingClick) return;
+    NSPoint p=event.locationInWindow;
+    NSPoint local=[self.strip convertPoint:p fromView:nil];
+    if (!self.dragging && fabs(p.x-self.start.x)<=5 &&
+        NSPointInRect(local,NSInsetRect(self.strip.bounds,-40,-40))) return;
+    self.dragging=YES;
+    [self.strip dragHeader:self event:event grab:self.grab finish:NO];
+}
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.trackingClick) return;
+    self.trackingClick=NO;
+    if (self.dragging) {
+        self.dragging=NO;
+        [self.strip dragHeader:self event:event grab:self.grab finish:YES];
+    } else [self send:@"toggle"];
+}
+- (BOOL)accessibilityPerformShowMenu {
+    [self editGroup];
+    return self.popup!=nil;
+}
+- (void)rightMouseDown:(NSEvent *)event { [self.strip clearSelection]; [self editGroup]; }
 - (void)commitName:(NSString *)name {
     if (![name isEqual:self.name] && self.strip.invoke)
         self.strip.invoke([NSString stringWithFormat:@"group/name/%@/%@",self.groupID,name]);
@@ -324,8 +360,9 @@ static NSDictionary *attributes(void) {
     if (![self.name isEqual:@"  A/B  "]) return 39;
 
     [self.strip layoutSubtreeIfNeeded];
-    [self editGroup];
-    if (!self.popup) return 30;
+    if (![self accessibilityPerformShowMenu] || !self.popup) return 43;
+    failure=[self checkFocus:30 loggedSkip:&loggedSkip];
+    if (failure) return failure;
     [self setSmokeName:@"Selection"];
     selectTab();
     if (self.popup || ![self.name isEqual:@"Selection"]) return 41;
