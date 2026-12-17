@@ -130,6 +130,9 @@ impl Tab {
             ..
         }) = record
         {
+            if let Some(view) = app.get_webview(&label) {
+                crate::unsaved::closed(&view);
+            }
             crate::export::discard(app, &label);
         }
     }
@@ -177,7 +180,7 @@ impl Tab {
             crate::preload::discard(app, 60);
             return;
         }
-        let url = view.url().ok().filter(crate::allowed).unwrap_or(fallback);
+        let url = crash_address(crate::unsaved::original(&tab), || view.url().ok(), fallback);
         {
             let mut records = registry.lock().unwrap();
             let Some(record) = records.get_mut(&id) else {
@@ -190,6 +193,7 @@ impl Tab {
         }
         crate::export::discard(app, view.label());
         policy::activate(&tab);
+        crate::unsaved::closed(view);
         let _ = view.close();
         desktop::update(&tab, None);
         if tab.selected() {
@@ -235,6 +239,9 @@ impl Tab {
         }) = self.host.state::<Registry>().lock().unwrap().get(&self.id)
         {
             return Ok(url.clone());
+        }
+        if let Some(url) = crate::unsaved::original(self) {
+            return Ok(url);
         }
         self.view()?.url()
     }
@@ -284,22 +291,54 @@ impl Tab {
         }
         Ok(view)
     }
-    pub fn sleep(&self, expected: &Url) -> tauri::Result<bool> {
+    pub fn can_sleep(&self, expected: &Url) -> bool {
         use strip::Caption;
-        if self.crashed()
-            || self.sleeping()
-            || self.selected()
-            || policy::pinned(self.app_handle(), self.label())
-        {
-            return Ok(false);
+        !self.selected()
+            && !self.downloading()
+            && !policy::pinned(self.app_handle(), self.label())
+            && sleep_address(expected).is_some()
+            && self.view().is_ok()
+            && self.url().is_ok_and(|url| url == *expected)
+    }
+    pub fn sleep(&self, expected: &Url, done: impl FnOnce(bool) + Send + 'static) {
+        self.sleep_result(expected, move |result| {
+            done(result == Some(crate::unsaved::Outcome::Clean))
+        });
+    }
+    pub fn sleep_result(
+        &self,
+        expected: &Url,
+        done: impl FnOnce(Option<crate::unsaved::Outcome>) + Send + 'static,
+    ) {
+        use strip::Caption;
+        if !self.can_sleep(expected) {
+            return done(None);
         }
+        let tab = self.clone();
+        crate::unsaved::probe(self, move |result| {
+            if Self::get(tab.app_handle(), tab.label()).is_none() || tab.crashed() {
+                return done(None);
+            }
+            if tab.selected() || tab.downloading() || policy::pinned(tab.app_handle(), tab.label())
+            {
+                if tab.sleeping() {
+                    if tab.selected() {
+                        let _ = strip::restore(&tab);
+                    } else {
+                        let _ = tab.wake_for_reload().and_then(|v| v.hide());
+                    }
+                }
+                return done(None);
+            }
+            done(Some(result));
+        });
+    }
+    pub fn park(&self, label: &str, target: Url) -> tauri::Result<()> {
         let view = self.view()?;
-        if view.url()? != *expected {
-            return Ok(false);
+        if view.label() != label || view.url()?.as_str() != "about:blank" {
+            return Err(tauri::Error::WebviewNotFound);
         }
-        let Some(target) = sleep_address(expected) else {
-            return Ok(false);
-        };
+        crate::unsaved::closed(&view);
         view.close()?;
         crate::export::discard(self.app_handle(), view.label());
         self.host
@@ -310,7 +349,7 @@ impl Tab {
             .ok_or(tauri::Error::WebviewNotFound)?
             .page = Page::Sleeping(target);
         desktop::update(self, None);
-        Ok(true)
+        Ok(())
     }
     pub fn reparent(&self, host: &Window) -> tauri::Result<()> {
         if !self.sleeping() && !self.crashed() {
@@ -328,7 +367,26 @@ impl Tab {
     }
 }
 
-fn sleep_address(url: &Url) -> Option<Url> {
+fn crash_address(
+    original: Option<Url>,
+    current: impl FnOnce() -> Option<Url>,
+    fallback: Url,
+) -> Url {
+    original
+        .or_else(|| current().filter(crate::allowed))
+        .unwrap_or(fallback)
+}
+
+#[test]
+fn crash_during_probe_preserves_node() {
+    let url = Url::parse("https://www.figma.com/design/A/Name?node-id=1-2").unwrap();
+    assert_eq!(
+        crash_address(Some(url.clone()), || panic!(), Url::parse(HOME).unwrap()),
+        url
+    );
+}
+
+pub(crate) fn sleep_address(url: &Url) -> Option<Url> {
     if policy::files(url) {
         return Url::parse(HOME).ok();
     }

@@ -165,11 +165,6 @@ int fp_share(const char *url,int browser) {
     return [board setString:text forType:NSPasteboardTypeString];
 }
 
-// Tauri lends the live WKWebView on the main thread.
-void fp_reload(void *web) {
-    [(__bridge WKWebView *)web reloadFromOrigin];
-}
-
 // Borrow the window and copy its label on the main thread. Callbacks are static.
 void fp_install(void *raw,const char *source,int (*flags)(const char *),FPCommand send) {
     if (!dockCommand && NSApp.delegate) {
@@ -200,7 +195,9 @@ void fp_install(void *raw,const char *source,int (*flags)(const char *),FPComman
     [container addSubview:desktop.strip];
     desktop.closeMonitor=[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
         FPDesktop *d=weakDesktop;
-        if (d && event.window==d.window && (event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift|NSEventModifierFlagControl))==NSEventModifierFlagCommand && [event.charactersIgnoringModifiers.lowercaseString isEqual:@"w"]){
+        if (d && event.window==d.window && (event.modifierFlags & (NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagShift|NSEventModifierFlagControl))==NSEventModifierFlagCommand){
+            NSString *key = event.charactersIgnoringModifiers.lowercaseString;
+            if (![key isEqual:@"w"]) return event;
             d.strip.invoke(@"close-tab");
             return nil;
         }

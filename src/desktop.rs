@@ -37,7 +37,6 @@ extern "C" {
     fn fp_cascade(window: *mut c_void, source: *mut c_void);
     fn fp_activate();
     fn fp_share(url: *const c_char, browser: i32) -> i32;
-    fn fp_reload(web: *mut c_void);
     fn fp_check_menus(window: *mut c_void) -> i32;
     fn fp_history(web: *mut c_void, forward: i32);
     fn fp_begin_home(window: *mut c_void) -> i32;
@@ -212,10 +211,7 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
                     }
                 }
                 "others" => strip::close_others(&target)?,
-                // WKWebView is borrowed only during this main-thread callback.
-                "reload" => target
-                    .view()?
-                    .with_webview(|web| unsafe { fp_reload(web.inner().cast()) })?,
+                "reload" => crate::unsaved::navigate(&target, None),
                 _ => share(Some(&target), op == "browser"),
             }
         }
@@ -428,7 +424,7 @@ pub struct CrashSmoke {
 
 impl CrashSmoke {
     pub fn step(&mut self, app: &AppHandle, step: usize) -> tauri::Result<()> {
-        let tab = strip::active_in(app, if step == 12 { &self.host } else { "workspace" }).unwrap();
+        let tab = strip::active_in(app, if step >= 12 { &self.host } else { "workspace" }).unwrap();
         assert!(tab.private());
         match step {
             7 => {
@@ -487,22 +483,30 @@ impl CrashSmoke {
                 };
                 let pin = add()?;
                 policy::pin(&pin, true);
-                let keep = add()?;
-                let other = add()?;
-                action(&other, &format!("others/{}", keep.label()))?;
-                assert!(keep.selected() && Tab::get(app, other.label()).is_none());
-                assert_eq!(strip::order(app, &self.host), [pin.label(), keep.label()]);
-                assert!(Tab::get(app, home.label()).is_some());
+                add()?;
+                add()?;
             }
             12 => {
+                let ids = strip::order(app, &self.host);
+                let keep = Tab::get(app, &ids[1]).unwrap();
+                assert_eq!(tab.label(), ids[2]);
+                action(&tab, &format!("others/{}", keep.label()))?;
+                assert!(keep.selected());
+            }
+            13 => {
+                let remaining = strip::order(app, &self.host);
+                assert_eq!(remaining.len(), 2);
+                assert!(policy::pinned(app, &remaining[0]));
+                assert_eq!(remaining[1], tab.label());
+                assert!(Tab::get(app, &format!("home-{}", self.host)).is_some());
                 assert_ne!(unsafe { fp_check_menus(tab.window().ns_window()?) }, 0);
                 action(&tab, "close-all")?;
-                let home = strip::active_in(app, &self.host).unwrap();
-                assert!(home.private() && strip::is_home(home.label()) && home.selected());
+            }
+            14 => {
+                assert!(tab.private() && strip::is_home(tab.label()) && tab.selected());
                 let remaining = strip::order(app, &self.host);
                 assert_eq!(remaining.len(), 1);
                 assert!(policy::pinned(app, &remaining[0]));
-                assert!(Tab::get(app, tab.label()).is_none());
                 eprintln!("Private window, tab menus and bulk close OK");
             }
             _ => (),

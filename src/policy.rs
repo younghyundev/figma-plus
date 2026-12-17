@@ -198,14 +198,35 @@ pub fn scheduled(w: &Tab) -> bool {
         .contains_key(w.label())
 }
 
-fn unload(w: &Tab, expected: &Url) {
-    if session::document(expected).is_some() && w.sleep(expected).is_err() {
-        memory::alert(
-            "Could not put tab to sleep",
-            "The document is still open.",
-            &["OK"],
-        );
+fn unload(w: &Tab, expected: &Url, manual: bool) {
+    if session::document(expected).is_none() {
+        return;
     }
+    w.sleep_result(expected, move |result| {
+        if !matches!(
+            result,
+            Some(crate::unsaved::Outcome::Unknown | crate::unsaved::Outcome::Unsaved)
+        ) {
+            return;
+        }
+        if !manual {
+            eprintln!("Skipped scheduled sleep: could not confirm sync");
+            return;
+        }
+        if crate::desktop::korean() {
+            memory::alert(
+                "아직 동기화되지 않은 변경 사항이 있어 잠재우지 않았습니다",
+                "",
+                &["확인"],
+            );
+        } else {
+            memory::alert(
+                "The tab stayed open because some changes haven’t synced yet.",
+                "",
+                &["OK"],
+            );
+        }
+    });
 }
 
 // A one-shot timer is armed only after explicit sync confirmation. Never
@@ -263,7 +284,7 @@ pub fn sleep_document(w: &Tab) {
         return;
     }
     if choice == 1 {
-        unload(w, &url)
+        unload(w, &url, true)
     } else {
         app.state::<State>()
             .lock()
@@ -311,8 +332,11 @@ pub fn run_scheduled(app: &AppHandle) {
             continue;
         }
         let removed = state.lock().unwrap().timers.remove(&id);
+        if removed.is_some() {
+            picker::decorate(&w);
+        }
         if action == TimerAction::Sleep && removed.is_some() {
-            unload(&w, &url)
+            unload(&w, &url, false)
         }
     }
 }
@@ -321,7 +345,44 @@ fn eligible(seconds: u64, manual: bool, pressure: bool) -> bool {
     manual || seconds >= if pressure { 60 } else { 900 }
 }
 
+#[derive(Default)]
+struct Sweep {
+    running: bool,
+    manual_waiting: bool,
+}
+impl Sweep {
+    fn begin(&mut self, manual: bool) -> bool {
+        if self.running {
+            self.manual_waiting |= manual;
+            return false;
+        }
+        self.running = true;
+        true
+    }
+    fn finish(&mut self) -> bool {
+        self.running = false;
+        std::mem::take(&mut self.manual_waiting)
+    }
+}
+
+thread_local! {static SWEEP:std::cell::RefCell<Sweep>=std::cell::RefCell::default();}
+
+#[test]
+fn overlapping_sweeps_wait_only_for_manual() {
+    let mut state = Sweep::default();
+    assert!(state.begin(true));
+    assert!(!state.begin(false));
+    assert!(!state.finish());
+    assert!(state.begin(false));
+    assert!(!state.begin(true));
+    assert!(state.finish());
+    assert!(state.begin(true));
+}
+
 pub fn sweep(app: &AppHandle, manual: bool) {
+    if !SWEEP.with_borrow_mut(|s| s.begin(manual)) {
+        return;
+    }
     if !manual {
         review::observe(app, Instant::now());
     }
@@ -329,6 +390,7 @@ pub fn sweep(app: &AppHandle, manual: bool) {
     let budget = state.lock().unwrap().budget;
     if !manual && budget == 0 {
         state.lock().unwrap().idle.clear();
+        finish_sweep(app);
         return;
     }
     let mut candidates = vec![];
@@ -358,14 +420,27 @@ pub fn sweep(app: &AppHandle, manual: bool) {
     let pressure = !manual
         && candidates.iter().any(|(s, _)| *s >= 60)
         && memory::sample(app).bytes > (budget << 30);
-    let mut slept = 0;
-    for (seconds, w) in candidates {
-        if !eligible(seconds, manual, pressure) {
-            continue;
-        }
+    let tabs = candidates
+        .into_iter()
+        .filter(|(seconds, _)| eligible(*seconds, manual, pressure))
+        .map(|(_, w)| w)
+        .collect::<Vec<_>>();
+    sweep_next(app.clone(), tabs.into_iter(), manual, 0);
+}
+
+fn finish_sweep(app: &AppHandle) {
+    if SWEEP.with_borrow_mut(Sweep::finish) {
+        sweep(app, true);
+    }
+}
+
+fn sweep_next(app: AppHandle, mut tabs: std::vec::IntoIter<Tab>, manual: bool, slept: usize) {
+    for w in tabs.by_ref() {
         if let Ok(url) = w.url() {
-            if files(&url) && w.sleep(&url).unwrap_or(false) {
-                slept += 1;
+            if files(&url) && w.can_sleep(&url) {
+                return w.sleep(&url, move |ok| {
+                    sweep_next(app, tabs, manual, slept + usize::from(ok))
+                });
             }
         }
     }
@@ -378,6 +453,7 @@ pub fn sweep(app: &AppHandle, manual: bool) {
             &["OK"],
         );
     }
+    finish_sweep(&app);
 }
 
 #[cfg(test)]

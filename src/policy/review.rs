@@ -117,25 +117,13 @@ extern "C" {
     fn fp_review(rows: *mut Row, count: usize, test: i32) -> i32;
 }
 
-fn apply(app: &AppHandle, candidate: &Candidate) -> bool {
-    let Some(w) = Tab::get(app, &candidate.id) else {
-        return false;
-    };
-    let Some((url, since)) = current(&w, Instant::now()) else {
-        return false;
-    };
-    if url != candidate.url || since != candidate.since || !w.sleep(&url).unwrap_or(false) {
-        return false;
-    }
-    app.state::<State>()
-        .lock()
-        .unwrap()
-        .documents
-        .remove(&candidate.id);
-    true
+fn eligible(app: &AppHandle, candidate: &Candidate) -> Option<Tab> {
+    let w = Tab::get(app, &candidate.id)?;
+    let (url, since) = current(&w, Instant::now())?;
+    (url == candidate.url && since == candidate.since && w.can_sleep(&url)).then_some(w)
 }
 
-fn review(app: &AppHandle, candidates: &[Candidate], test: i32) -> Option<(usize, usize)> {
+fn review(candidates: Vec<Candidate>, test: i32) -> Option<Vec<Candidate>> {
     let mut rows: Vec<_> = candidates
         .iter()
         .map(|c| Row {
@@ -150,30 +138,56 @@ fn review(app: &AppHandle, candidates: &[Candidate], test: i32) -> Option<(usize
     if unsafe { fp_review(rows.as_mut_ptr(), rows.len(), test) } != 1 {
         return None;
     }
-    let mut chosen = 0;
-    let mut slept = 0;
-    for (c, row) in candidates.iter().zip(rows) {
-        if row.selected == 1 {
-            chosen += 1;
-            slept += usize::from(apply(app, c));
+    Some(
+        candidates
+            .into_iter()
+            .zip(rows)
+            .filter_map(|(c, row)| (row.selected == 1).then_some(c))
+            .collect(),
+    )
+}
+
+fn apply(
+    app: AppHandle,
+    mut selected: std::vec::IntoIter<Candidate>,
+    slept: usize,
+    done: Box<dyn FnOnce(usize) + Send>,
+) {
+    for c in selected.by_ref() {
+        if let Some(w) = eligible(&app, &c) {
+            return w.sleep(&c.url, move |ok| {
+                if ok {
+                    app.state::<State>().lock().unwrap().documents.remove(&c.id);
+                }
+                apply(app, selected, slept + usize::from(ok), done)
+            });
         }
     }
-    Some((slept, chosen))
+    done(slept)
 }
 
 pub fn show(app: &AppHandle) {
-    if let Some((slept, chosen)) = review(app, &collect(app), 0) {
-        memory::refresh(app);
-        if slept < chosen {
-            let message = format!(
-                "{slept} of {chosen} tabs are asleep. Changed or unavailable tabs were skipped."
-            );
-            memory::alert("Deep Sleep", &message, &["OK"]);
-        }
+    if let Some(selected) = review(collect(app), 0) {
+        let chosen = selected.len();
+        let app = app.clone();
+        apply(
+            app.clone(),
+            selected.into_iter(),
+            0,
+            Box::new(move |slept| {
+                memory::refresh(&app);
+                if slept < chosen {
+                    let message = format!(
+                        "{slept} of {chosen} tabs are asleep. Changed or unavailable tabs were skipped."
+                    );
+                    memory::alert("Deep Sleep", &message, &["OK"]);
+                }
+            }),
+        );
     }
 }
 
-pub fn smoke(app: &AppHandle, tab: &Tab) {
+pub fn smoke(app: &AppHandle, tab: &Tab, done: impl FnOnce() + Send + 'static) {
     let now = Instant::now();
     observe(app, now);
     assert!(current(tab, now + MIN_IDLE - Duration::from_secs(1)).is_none());
@@ -186,18 +200,29 @@ pub fn smoke(app: &AppHandle, tab: &Tab) {
     let mut candidates = age();
     assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].id, tab.label());
-    assert_eq!(review(app, &candidates, 1), None);
+    assert!(review(age(), 1).is_none());
+    candidates = age();
     assert!(!tab.sleeping());
     super::pin(tab, true);
-    assert!(!apply(app, &candidates[0]));
+    assert!(eligible(app, &candidates[0]).is_none());
     super::pin(tab, false);
-    assert!(!apply(app, &candidates[0]));
+    assert!(eligible(app, &candidates[0]).is_none());
     candidates = age();
     candidates[0].url.set_fragment(Some("changed"));
-    assert!(!apply(app, &candidates[0]));
+    assert!(eligible(app, &candidates[0]).is_none());
     let mut batch = age();
     batch.push(candidates.remove(0));
     batch.swap(0, 1);
-    assert_eq!(review(app, &batch, 3), Some((1, 1)));
-    eprintln!("Inactive document review, cancel, revalidation and approved sleep OK");
+    let selected = review(batch, 3).unwrap();
+    assert_eq!(selected.len(), 1);
+    apply(
+        app.clone(),
+        selected.into_iter(),
+        0,
+        Box::new(move |slept| {
+            assert_eq!(slept, 1);
+            eprintln!("Inactive document review, cancel, revalidation and approved sleep OK");
+            done();
+        }),
+    );
 }
