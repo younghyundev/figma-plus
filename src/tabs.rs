@@ -1,6 +1,7 @@
 use crate::strip::{self, Caption};
 use crate::{allowed, open, policy, session, Tab, Url, HOME};
-use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSScreen};
+use objc2_foundation::{MainThreadMarker, NSRect};
 use tauri::{
     menu::{Menu, MenuItem, Submenu},
     AppHandle, Manager,
@@ -205,22 +206,24 @@ fn reachable_frame(
     saved.filter(|f| screens.into_iter().any(|screen| f.visible_on(screen)))
 }
 
-fn restore_target(host: &tauri::Window, saved: Option<session::Frame>) -> Option<session::Frame> {
+// AppKit lists the primary screen first. Flip each top edge into tao's
+// top-left coordinate system, keeping all distances in logical points.
+fn screen_frames(rects: &[NSRect]) -> impl Iterator<Item = session::Frame> + '_ {
+    let primary_height = rects.first().map_or(0.0, |rect| rect.size.height);
+    rects.iter().map(move |rect| session::Frame {
+        x: rect.origin.x.round() as i32,
+        y: (primary_height - rect.origin.y - rect.size.height).round() as i32,
+        width: rect.size.width.round() as i32,
+        height: rect.size.height.round() as i32,
+    })
+}
+
+fn restore_target(saved: Option<session::Frame>) -> Option<session::Frame> {
     let saved = saved?;
-    let monitors = host.available_monitors().ok()?;
-    reachable_frame(
-        Some(saved),
-        monitors.iter().map(|monitor| {
-            let pos = monitor.position().to_logical::<i32>(monitor.scale_factor());
-            let size = monitor.size().to_logical::<i32>(monitor.scale_factor());
-            session::Frame {
-                x: pos.x,
-                y: pos.y,
-                width: size.width,
-                height: size.height,
-            }
-        }),
-    )
+    // tao's active display list can be empty even when AppKit has screens.
+    let screens = NSScreen::screens(MainThreadMarker::new()?);
+    let rects: Vec<_> = screens.iter().map(|screen| screen.frame()).collect();
+    reachable_frame(Some(saved), screen_frames(&rects))
 }
 
 fn set_frame(host: &tauri::Window, f: session::Frame) -> tauri::Result<()> {
@@ -229,7 +232,7 @@ fn set_frame(host: &tauri::Window, f: session::Frame) -> tauri::Result<()> {
 }
 
 pub fn apply_frame(host: &tauri::Window, saved: Option<session::Frame>) -> tauri::Result<()> {
-    if let Some(f) = restore_target(host, saved) {
+    if let Some(f) = restore_target(saved) {
         set_frame(host, f)?;
     }
     Ok(())
@@ -257,7 +260,7 @@ fn background(
     saved: session::Window,
     private: bool,
 ) -> tauri::Result<tauri::Window> {
-    let target = restore_target(source, saved.frame);
+    let target = restore_target(saved.frame);
     let host = strip::offset_host(source.app_handle(), target.is_none().then_some(source))?;
     if let Some(f) = target {
         set_frame(&host, f)?;
@@ -587,6 +590,92 @@ mod tests {
             Some(format!("# window -32 40 960 600\n{HOME}"))
         );
         assert_eq!(capture_home(&tabs[..0], |tab| Some(tab.1)), None);
+    }
+
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> NSRect {
+        use objc2_foundation::{NSPoint, NSSize};
+        NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+    }
+
+    #[test]
+    fn restores_windows_on_primary_portrait_and_upper_screens() {
+        use session::Frame;
+        let screens = [
+            rect(0., 0., 1728., 1117.),
+            rect(1811., -215., 1440., 2560.),
+            rect(-109., 1117., 1920., 1080.),
+        ];
+        assert_eq!(
+            screen_frames(&screens).collect::<Vec<_>>(),
+            [
+                Frame {
+                    x: 0,
+                    y: 0,
+                    width: 1728,
+                    height: 1117
+                },
+                Frame {
+                    x: 1811,
+                    y: -1228,
+                    width: 1440,
+                    height: 2560
+                },
+                Frame {
+                    x: -109,
+                    y: -1080,
+                    width: 1920,
+                    height: 1080
+                },
+            ]
+        );
+        let restore = |x, y, width| {
+            let saved = Frame {
+                x,
+                y,
+                width,
+                height: 520,
+            };
+            reachable_frame(Some(saved), screen_frames(&screens))
+        };
+        for width in [760, 800] {
+            assert_eq!(
+                restore(253, 127, width),
+                Some(Frame {
+                    x: 253,
+                    y: 127,
+                    width,
+                    height: 520
+                })
+            );
+        }
+        assert!(restore(1900, -1228, 760).is_some());
+        assert!(restore(-109, -1080, 760).is_some());
+        assert!(restore(1900, -1229, 760).is_none());
+        assert!(restore(253, -1081, 760).is_none());
+        assert!(restore(3251, 127, 760).is_none());
+    }
+
+    #[test]
+    fn requires_visible_top_edge_on_single_or_left_screen() {
+        let primary = rect(0., 0., 1440., 900.);
+        let left = rect(-1280., 100., 1280., 1024.);
+        let visible = |screens: &[NSRect], x, y| {
+            let saved = session::Frame {
+                x,
+                y,
+                width: 760,
+                height: 520,
+            };
+            reachable_frame(Some(saved), screen_frames(screens)).is_some()
+        };
+        assert!(!visible(&[], 0, 0));
+        assert!(visible(&[primary], 1280, 800));
+        assert!(!visible(&[primary], 1281, 800));
+        assert!(!visible(&[primary], 1280, 801));
+        assert!(!visible(&[primary], 0, -1));
+        assert!(!visible(&[primary], -1280, -224));
+        assert!(visible(&[primary, left], -1280, -224));
+        assert!(!visible(&[primary, left], -1280, -225));
     }
 
     #[test]
