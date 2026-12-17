@@ -4,6 +4,7 @@ export MACOSX_DEPLOYMENT_TARGET=12.0
 cargo build --release --locked
 app="${CARGO_TARGET_DIR:-target}/release/figma-plus.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp WebP-LICENSE.txt "$app/Contents/Resources/"
 cp "${CARGO_TARGET_DIR:-target}/release/figma-plus" "$app/Contents/MacOS/figma-plus"
 icons="${CARGO_TARGET_DIR:-target}/release/figma-plus.iconset"
 mkdir -p "$icons"

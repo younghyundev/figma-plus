@@ -13,11 +13,13 @@ pub(super) enum Choice {
     Showing(u64),
     Cancel,
     Save(PathBuf),
+    WebP(PathBuf),
 }
 pub(super) struct Job {
     pub(super) key: Key,
     pub(super) tab: String,
-    pub(super) retry: Option<PathBuf>,
+    pub(super) private: bool,
+    pub(super) retry: Option<(PathBuf, bool)>,
     pub(super) temp: Temp,
     pub(super) name: String,
     pub(super) choice: Choice,
@@ -39,7 +41,8 @@ pub(super) struct Sheet {
     pub(super) ticket: u64,
     pub(super) tab: String,
     pub(super) name: String,
-    pub(super) retry: Option<PathBuf>,
+    pub(super) private: bool,
+    pub(super) retry: Option<(PathBuf, bool)>,
 }
 
 impl Queue {
@@ -92,7 +95,7 @@ impl Queue {
     pub(super) fn ready(&mut self) -> Vec<Job> {
         self.jobs
             .extract_if(.., |j| {
-                j.finished && matches!(j.choice, Choice::Cancel | Choice::Save(_))
+                j.finished && matches!(j.choice, Choice::Cancel | Choice::Save(_) | Choice::WebP(_))
             })
             .collect()
     }
@@ -114,6 +117,7 @@ impl Queue {
                 ticket: self.ticket,
                 tab: job.tab.clone(),
                 name: job.name.clone(),
+                private: job.private,
                 retry: job.retry.clone(),
             });
         }
@@ -165,27 +169,32 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn two_blobs_finish_in_reverse_order() {
+    fn blobs_finish_in_reverse_order() {
         let smoke = Smoke::new(true).unwrap();
         let path = smoke.0.as_ref().unwrap();
         let mut q = Queue::default();
-        let first = job("a", Choice::Save(path.clone()));
-        let mut second = job("a", Choice::Save(path.with_file_name("fixture-2.txt")));
-        second.key.1 = Url::parse("blob:https://figma.com/id-2").unwrap();
-        fs::write(&first.temp.0, "figma-plus").unwrap();
-        fs::write(&second.temp.0, "figma-plus-2").unwrap();
-        let keys = [second.key.clone(), first.key.clone()];
-        q.start(first);
-        q.start(second);
-        for key in keys {
+        let mut keys = Vec::new();
+        for (name, bytes) in [
+            ("fixture.txt", b"figma-plus".as_slice()),
+            ("fixture-2.txt", b"figma-plus-2"),
+            ("original.png", include_bytes!("fixture.png")),
+            ("original.jpg", include_bytes!("fixture.jpg")),
+            ("convert-png.png", include_bytes!("fixture.png")),
+            ("convert-jpg.jpg", include_bytes!("fixture.jpg")),
+        ] {
+            let mut item = job("a", Smoke::fixture_choice(path, name).unwrap());
+            item.name = name.into();
+            item.key.1 = Url::parse(&format!("blob:https://figma.com/{name}")).unwrap();
+            fs::write(&item.temp.0, bytes).unwrap();
+            keys.push(item.key.clone());
+            q.start(item);
+        }
+        for key in keys.into_iter().rev() {
             assert!(q.finish(&key, true));
             let ready = q.ready();
             assert_eq!(ready.len(), 1);
             assert_eq!(ready[0].key, key);
-            let Choice::Save(target) = &ready[0].choice else {
-                unreachable!()
-            };
-            publish(&ready[0].temp.0, target).unwrap();
+            super::super::save(&ready[0]).unwrap();
         }
         smoke.check();
     }

@@ -3,6 +3,7 @@ mod dialog;
 mod files;
 mod queue;
 mod smoke;
+mod webp;
 
 pub(crate) use dialog::{schedule, window_closed};
 pub(crate) use files::cleanup;
@@ -56,20 +57,29 @@ pub fn discard(app: &AppHandle, label: &str) {
     }
 }
 
+fn save(job: &Job) -> Result<(), i32> {
+    match &job.choice {
+        Choice::Save(target) => publish(&job.temp.0, target).map_err(|_| 0),
+        Choice::WebP(target) => webp::save(&job.temp, target, &job.name),
+        _ => unreachable!("only completed save requests reach the worker"),
+    }
+}
+
 fn settle(app: &AppHandle) {
     let ready = app.state::<Downloads>().0.lock().unwrap().ready();
     for job in ready {
-        let Choice::Save(target) = job.choice else {
+        if matches!(job.choice, Choice::Cancel) {
             continue;
-        };
+        }
         let worker = app.clone();
         let tab = job.tab.clone();
         let result = std::thread::Builder::new().spawn(move || {
-            if let Err(err) = publish(&job.temp.0, &target) {
+            let result = save(&job);
+            if let Err(reason) = result {
                 if worker.state::<Smoke>().0.is_some() {
-                    eprintln!("Could not publish {}: {err}", job.name);
+                    eprintln!("Export failed for {} (reason {reason})", job.name);
                 }
-                failed(&worker, &job.tab, false);
+                dialog::alert(&worker, &job.tab, reason);
             }
         });
         if let Err(err) = result {
@@ -138,6 +148,7 @@ fn requested(id: &str, view: &Webview, url: Url, destination: &mut PathBuf) -> b
     app.state::<Downloads>().0.lock().unwrap().start(Job {
         key: (view.label().into(), url),
         tab: id.into(),
+        private: tab.private(),
         retry: None,
         temp,
         name,
@@ -173,6 +184,7 @@ fn job(label: &str, choice: Choice) -> Job {
             Url::parse("blob:https://figma.com/id").unwrap(),
         ),
         tab: "tab".into(),
+        private: false,
         retry: None,
         temp: Temp::new().unwrap(),
         name: "icon.png".into(),

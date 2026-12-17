@@ -1,4 +1,7 @@
 fn main() {
+    println!("cargo:rustc-link-lib=framework=ImageIO");
+    println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    println!("cargo:rerun-if-changed=src/export/webp.m");
     println!("cargo:rustc-link-lib=framework=Security");
     println!("cargo:rerun-if-changed=src/node_link.m");
     println!("cargo:rerun-if-changed=src/handler.m");
@@ -21,6 +24,7 @@ fn main() {
         .file("src/native.m")
         .file("src/handler.m")
         .file("src/desktop.m")
+        .file("src/export/webp.m")
         .file("src/strip.m")
         .flag("-fobjc-arc")
         .compile("tab_ui");

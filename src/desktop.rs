@@ -434,20 +434,7 @@ impl CrashSmoke {
             7 => {
                 let view = tab.view()?;
                 self.fixture = Some(view.label().to_owned());
-                view.eval(
-                    r#"(() => {
-                function download(suffix) {
-                    const a = document.createElement('a');
-                    a.href = URL.createObjectURL(new Blob(['figma-plus' + suffix], {type:'text/plain'}));
-                    a.download = 'fixture' + suffix + '.txt';
-                    document.body.append(a);
-                    a.click();
-                    a.remove();
-                }
-                download('');
-                setTimeout(() => download('-2'), 400);
-            })()"#,
-                )?;
+                view.eval(crate::export::Smoke::downloads())?;
             }
             8 => {
                 app.state::<crate::export::Smoke>().check();

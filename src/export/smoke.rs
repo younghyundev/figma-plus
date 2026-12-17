@@ -29,8 +29,38 @@ pub(super) fn log_finished(queue: &Queue, key: &Key, success: bool) {
     }
 }
 
+const PNG: &[u8] = include_bytes!("fixture.png");
+const JPEG: &[u8] = include_bytes!("fixture.jpg");
+
+extern "C" {
+    fn fp_check_format() -> i32;
+}
+
 pub(crate) struct Smoke(pub(super) Option<PathBuf>);
 impl Smoke {
+    pub(crate) fn downloads() -> String {
+        // Exercise the popup on the main queue without presenting a save panel.
+        assert_eq!(unsafe { fp_check_format() }, 1);
+        let fixtures = serde_json::json!([
+            ["fixture.txt", "text/plain", "figma-plus"],
+            ["fixture-2.txt", "text/plain", "figma-plus-2"],
+            ["convert-png.png", "image/png", PNG],
+            ["convert-jpg.jpg", "image/jpeg", JPEG],
+            ["original.png", "image/png", PNG],
+            ["original.jpg", "image/jpeg", JPEG]
+        ]);
+        format!(
+            r#"{fixtures}.forEach(([name,type,data],i)=>setTimeout(()=>{{
+            const a=document.createElement('a');
+            a.href=URL.createObjectURL(new Blob([typeof data==='string'?data:new Uint8Array(data)],{{type}}));
+            a.download=name;
+            document.body.append(a);
+            a.click();
+            a.remove();
+        }},i*300))"#
+        )
+    }
+
     pub(super) fn choice(&self, tab: &Tab, url: &Url, name: &str) -> Result<Choice, String> {
         let Some(path) = &self.0 else {
             return Ok(Choice::Waiting);
@@ -41,11 +71,20 @@ impl Smoke {
         if url.scheme() != "blob" {
             return Err("smoke test requires a blob URL".into());
         }
-        if !matches!(name, "fixture.txt" | "fixture-2.txt") {
-            return Err(format!("unexpected filename {name}"));
-        }
+        Self::fixture_choice(path, name)
+    }
+
+    pub(super) fn fixture_choice(path: &std::path::Path, name: &str) -> Result<Choice, String> {
+        let target = path.with_file_name(name);
+        let choice = match name {
+            "fixture.txt" | "fixture-2.txt" | "original.png" | "original.jpg" => {
+                Choice::Save(target)
+            }
+            "convert-png.png" | "convert-jpg.jpg" => Choice::WebP(target.with_extension("webp")),
+            _ => return Err(format!("unexpected filename {name}")),
+        };
         eprintln!("Download request accepted for {name}");
-        Ok(Choice::Save(path.with_file_name(name)))
+        Ok(choice)
     }
 
     pub fn new(enabled: bool) -> io::Result<Self> {
@@ -60,19 +99,33 @@ impl Smoke {
         let path = self.0.as_ref().unwrap();
         let mut errors = Vec::new();
         for (name, expected) in [
-            ("fixture.txt", "figma-plus"),
-            ("fixture-2.txt", "figma-plus-2"),
+            ("fixture.txt", b"figma-plus".as_slice()),
+            ("fixture-2.txt", b"figma-plus-2"),
+            ("original.png", PNG),
+            ("original.jpg", JPEG),
         ] {
             match fs::read(path.with_file_name(name)) {
-                Ok(data) if data == expected.as_bytes() => (),
+                Ok(data) if data == expected => (),
                 Ok(data) => errors.push(format!("Unexpected contents of {name}: {data:?}")),
                 Err(err) => errors.push(format!("Could not read {name}: {err}")),
+            }
+        }
+        for name in ["convert-png.webp", "convert-jpg.webp"] {
+            let data = fs::read(path.with_file_name(name)).unwrap_or_default();
+            let (mut w, mut h) = (0, 0);
+            if !data.starts_with(b"RIFF")
+                || data.get(8..12) != Some(b"WEBP")
+                || unsafe { libwebp_sys::WebPGetInfo(data.as_ptr(), data.len(), &mut w, &mut h) }
+                    != 1
+                || (w, h) != (2, 2)
+            {
+                errors.push(format!("Missing or invalid WebP: {name}"));
             }
         }
         if let Err(err) = fs::remove_dir_all(path.parent().unwrap()) {
             errors.push(format!("Could not remove test directory: {err}"));
         }
         assert!(errors.is_empty(), "{}", errors.join("\n"));
-        eprintln!("Both blob downloads OK");
+        eprintln!("Both blob downloads OK. Original images and WebP conversions OK");
     }
 }
