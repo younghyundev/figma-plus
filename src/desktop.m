@@ -228,10 +228,17 @@ void fp_update(void *raw,const char *idStr,const char *title,const char *icon,co
     [d.strip update:key title:[NSString stringWithUTF8String:title] icon:[NSString stringWithUTF8String:icon]
                  ram:ram ? [NSString stringWithUTF8String:ram] : nil active:active];
 }
+void fp_groups(void *raw,const char *data,const char *focus) {
+    [controller(raw).strip applyGroups:[NSString stringWithUTF8String:data] edit:[NSString stringWithUTF8String:focus]];
+}
 void fp_remove(void *raw,const char *key){
     [controller(raw).strip remove:[NSString stringWithUTF8String:key]];
 }
 // Borrow the window on the main thread while inspecting its menus.
+int fp_check_group(void *raw,const char **lastClose) {
+    FPStrip *strip=controller(raw).strip;
+    return strip ? [strip checkGroup:lastClose] : 1;
+}
 int fp_check_menus(void *raw) { return [controller(raw).strip checkMenus]; }
 int fp_check_strip(void *raw,NSUInteger count,NSUInteger measured){
     return [controller(raw).strip checkCount:count measured:measured];

@@ -2,6 +2,8 @@ use crate::{desktop, policy, tabs, AppHandle, Manager, Tab};
 use std::{collections::HashMap, sync::Mutex};
 use tauri::{window::WindowBuilder, LogicalPosition, LogicalSize, WindowEvent};
 
+#[path = "groups.rs"]
+pub mod groups;
 pub const HEIGHT: f64 = 38.;
 #[derive(Default)]
 pub struct Model {
@@ -14,6 +16,8 @@ pub struct Model {
 struct Group {
     pub active: String,
     last_document: String,
+    sets: Vec<groups::TabGroup>,
+    members: HashMap<String, String>,
     pub order: Vec<String>,
 }
 pub type State = Mutex<Model>;
@@ -75,6 +79,12 @@ pub fn order(app: &AppHandle) -> Vec<String> {
         .filter(|id| !is_home(id))
         .collect()
 }
+pub fn numbered(app: &AppHandle, index: usize) -> Option<String> {
+    group(app, &focused(app))
+        .visible_documents()
+        .nth(index)
+        .cloned()
+}
 pub fn all_tabs(app: &AppHandle) -> Vec<String> {
     ordered_tabs(&app.state::<State>().lock().unwrap())
 }
@@ -97,7 +107,9 @@ pub fn reorder(w: &Tab, id: &str, index: usize) {
         .groups
         .get_mut(host.label())
     {
-        g.reorder(id, index)
+        if g.sets.is_empty() {
+            g.reorder(id, index)
+        }
     }
 }
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -226,6 +238,7 @@ pub fn select_placeholder(host: &tauri::Window) -> tauri::Result<()> {
     if let Some((id, title)) = first {
         if let Some(tab) = Tab::get(app, &id) {
             host.set_title(&title)?;
+            groups::sync(host, "");
             desktop::update(&tab, None);
         }
     }
@@ -275,6 +288,9 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     policy::activate(w);
     w.window().set_title(&w.title()?)?;
     desktop::update(w, None);
+    if !group(app, host.label()).sets.is_empty() {
+        groups::sync(&host, "");
+    }
     desktop::crash_screen(w)?;
     view.map_or(Ok(()), |v| v.set_focus())
 }
@@ -294,6 +310,9 @@ pub fn cycle_from(w: &Tab, by: isize) -> tauri::Result<()> {
     Ok(())
 }
 pub fn close(w: &Tab) -> tauri::Result<()> {
+    close_inner(w, true)
+}
+fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
     let app = w.app_handle();
     let state = app.state::<State>();
     let host = w.window();
@@ -313,9 +332,20 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
         return w.window().close();
     }
     if w.selected() {
-        cycle_from(w, 1)?
+        if let Some(next) = group
+            .after_removal(w.label())
+            .and_then(|k| Tab::get(app, &k))
+        {
+            select(&next)?;
+        } else {
+            crate::show_home(&host, w.private())?;
+        }
     }
-    let closed = policy::closed_item(w);
+    let closed = if remember {
+        policy::closed_item(w)
+    } else {
+        None
+    };
     if !w.sleeping() && !w.crashed() {
         w.view()?.close()?;
     }
@@ -328,9 +358,15 @@ pub fn close(w: &Tab) -> tauri::Result<()> {
         .unwrap()
         .order
         .retain(|id| id != w.label());
+    model
+        .groups
+        .get_mut(host.label())
+        .unwrap()
+        .forget_member(w.label());
     model.titles.remove(w.label());
     drop(model);
     desktop::remove(&host, w.label());
+    groups::sync(&host, "");
     tabs::snapshot(app);
     Ok(())
 }
@@ -453,11 +489,15 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
         successor
     };
     desktop::remove(&source, w.label());
+    groups::sync(&source, "");
     if let Some(next) = successor.and_then(|id| Tab::get(app, &id)) {
         select(&next)?;
+    } else if old.active == w.label() && old.order.len() > 1 {
+        crate::show_home(&source, w.private())?;
     }
     dest.show()?;
     select(w)?;
+    groups::pins(&dest);
     if old.order.len() == 1 {
         source.destroy()?;
     }
@@ -466,6 +506,7 @@ pub fn transfer(w: &Tab, destination: Option<&str>) -> tauri::Result<()> {
 }
 impl Group {
     fn select(&mut self, id: &str) {
+        self.reveal(id);
         self.active = id.into();
         if !is_home(id) {
             self.last_document = id.into();
@@ -478,17 +519,33 @@ impl Group {
         Some(first)
     }
 
+    fn visible_documents(&self) -> impl Iterator<Item = &String> {
+        self.order
+            .iter()
+            .filter(|k| !is_home(k) && self.of(k).is_none_or(|s| s.expanded))
+    }
+
+    fn after_removal(&self, id: &str) -> Option<String> {
+        let index = self.order.iter().position(|key| key == id)?;
+        self.order[index + 1..]
+            .iter()
+            .chain(&self.order[..index])
+            .find(|k| !is_home(k) && self.of(k).is_none_or(|s| s.expanded))
+            .or_else(|| self.order.iter().find(|k| is_home(k)))
+            .cloned()
+    }
+
     fn detach(&mut self, id: &str) -> Option<String> {
         let index = self.order.iter().position(|key| key == id)?;
+        let next = if self.active == id {
+            self.active.clear();
+            self.after_removal(id)
+        } else {
+            None
+        };
         self.order.remove(index);
-        if self.active != id {
-            return None;
-        }
-        self.active.clear();
-        self.order
-            .get(index)
-            .or_else(|| self.order.first())
-            .cloned()
+        self.forget_member(id);
+        next
     }
 
     fn can_transfer(&self, id: &str, destination: Option<&str>) -> bool {
@@ -588,6 +645,10 @@ mod tests {
         let group = model.groups.entry("background".into()).or_default();
         group.register("first");
         group.register("second");
+        let mut set = groups::TabGroup::new(0, false);
+        set.expanded = false;
+        group.members.insert("first".into(), set.id.clone());
+        group.sets.push(set);
         for title in ["Tab 1", "★ Tab 1"] {
             model.titles.insert("first".into(), title.into());
             assert_eq!(
@@ -595,6 +656,7 @@ mod tests {
                 Some(("first".into(), title.into()))
             );
             assert_eq!(model.focused, "workspace");
+            assert!(model.groups["background"].sets[0].expanded);
         }
     }
 

@@ -24,6 +24,28 @@ fn title(url: &Url, korean: bool) -> String {
     }
 }
 
+fn group_title(name: &str, n: usize, ko: bool) -> String {
+    if ko {
+        format!("{name}({n}개 탭)")
+    } else if n == 1 {
+        format!("{name} (1 tab)")
+    } else {
+        format!("{name} ({n} tabs)")
+    }
+}
+pub fn record(app: &AppHandle, set: &strip::groups::TabGroup, urls: Vec<Url>) {
+    let n = urls.len();
+    let mut urls = urls.into_iter();
+    let Some(url) = urls.next() else { return };
+    app.state::<State>().lock().unwrap().push(Closed {
+        id: format!("group-{}", set.id),
+        title: group_title(&set.name, n, crate::desktop::korean()),
+        url,
+        group: Some(set.clone()),
+        rest: Some(urls.collect()),
+    });
+}
+
 pub fn restore(state: &State, path: &Path, korean: bool) {
     let Ok(data) = fs::read_to_string(path) else {
         return;
@@ -32,19 +54,46 @@ pub fn restore(state: &State, path: &Path, korean: bool) {
     let closed = data
         .lines()
         .filter_map(|line| {
-            let url = Url::parse(line).ok()?;
-            if line != HOME && session::document(&url).as_deref() != Some(line) {
-                return None;
+            let grouped = line.starts_with('\t');
+            let mut fields = line
+                .strip_prefix('\t')
+                .unwrap_or(line)
+                .split('\t')
+                .map(|raw| {
+                    let url = Url::parse(raw).ok()?;
+                    (raw == HOME || session::document(&url).as_deref() == Some(raw)).then_some(url)
+                });
+            let url = fields.next()??;
+            if grouped {
+                let identity = |url: &Url| session::identity(url).unwrap_or_else(|| HOME.into());
+                let mut members = HashSet::from([identity(&url)]);
+                let mut rest = Vec::new();
+                for field in fields {
+                    let next = field?;
+                    if members.len() < session::LIMIT && members.insert(identity(&next)) {
+                        rest.push(next);
+                    }
+                }
+                let title = group_title(
+                    if korean { "탭 그룹" } else { "Tab Group" },
+                    rest.len() + 1,
+                    korean,
+                );
+                Some((url, title, Some(rest)))
+            } else {
+                let id = session::identity(&url).unwrap_or_else(|| HOME.into());
+                (fields.next().is_none() && seen.insert(id))
+                    .then(|| (url.clone(), title(&url, korean), None))
             }
-            let id = session::identity(&url).unwrap_or_else(|| HOME.into());
-            seen.insert(id).then_some(url)
         })
         .take(LIMIT)
         .enumerate()
-        .map(|(index, url)| Closed {
+        .map(|(index, (url, title, rest))| Closed {
             id: format!("restored-{index}"),
-            title: title(&url, korean),
             url,
+            title,
+            rest,
+            group: None,
         })
         .collect();
     let mut policy = state.lock().unwrap();
@@ -55,7 +104,16 @@ pub fn restore(state: &State, path: &Path, korean: bool) {
 fn addresses(policy: &Policy) -> String {
     let mut data = String::new();
     for item in &policy.closed {
+        if item.rest.is_some() {
+            data.push('\t');
+        }
         data.push_str(item.url.as_str());
+        if let Some(rest) = &item.rest {
+            for url in rest {
+                data.push('\t');
+                data.push_str(url.as_str());
+            }
+        }
         data.push('\n');
     }
     data
@@ -106,6 +164,8 @@ mod tests {
             state.lock().unwrap().push(Closed {
                 id: i.to_string(),
                 title: "Secret".into(),
+                rest: None,
+                group: None,
                 url: reopen_url(url, false).unwrap(),
             });
         }
@@ -165,4 +225,55 @@ mod tests {
         }
         assert_eq!(title(&Url::parse(HOME).unwrap(), false), "Files");
     }
+}
+
+#[test]
+fn group_occupies_one_slot_and_only_addresses_persist() {
+    let path = std::env::temp_dir().join(format!("figma-group-{}.txt", std::process::id()));
+    let state = State::default();
+    let mut group = strip::groups::TabGroup::new(3, false);
+    group.name = "Secret".into();
+    for i in 0..13 {
+        state.lock().unwrap().push(Closed {
+            id: i.to_string(),
+            title: group_title(&group.name, 2, false),
+            url: Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
+            group: Some(group.clone()),
+            rest: Some(vec![Url::parse(HOME).unwrap()]),
+        });
+    }
+    snapshot(&state, &path);
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(text.lines().count(), LIMIT);
+    assert_eq!(
+        text.lines().next().unwrap(),
+        format!("\thttps://www.figma.com/design/12\t{HOME}")
+    );
+    restore(&state, &path, true);
+    let p = state.lock().unwrap();
+    assert_eq!(p.closed.len(), LIMIT);
+    assert_eq!(p.closed[0].title, "탭 그룹(2개 탭)");
+    assert!(p.closed[0].group.is_none());
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn bounded_group_history_and_plural_forms() {
+    let path = std::env::temp_dir().join(format!("group-limit-{}", std::process::id()));
+    let state = State::default();
+    let urls = (0..12)
+        .map(|i| format!("\thttps://www.figma.com/design/{i}"))
+        .collect::<String>();
+    fs::write(
+        &path,
+        format!("\t\t{HOME}\n\t{HOME}\t\n\t{HOME}\t{HOME}\n{urls}"),
+    )
+    .unwrap();
+    restore(&state, &path, false);
+    fs::remove_file(path).unwrap();
+    let p = state.lock().unwrap();
+    assert_eq!(p.closed.len(), 2);
+    assert_eq!(p.closed[0].title, "Tab Group (1 tab)");
+    assert_eq!(p.closed[1].title, "Tab Group (8 tabs)");
+    assert_eq!(group_title("가", 1, true), "가(1개 탭)");
 }

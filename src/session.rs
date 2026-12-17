@@ -1,3 +1,4 @@
+use crate::strip::groups::{TabGroup, COLORS};
 use crate::{allowed, Url, HOME};
 use std::{
     fs,
@@ -79,6 +80,7 @@ impl Frame {
 pub struct Window {
     pub frame: Option<Frame>,
     pub tabs: Vec<(Url, bool)>,
+    pub groups: std::collections::BTreeMap<usize, TabGroup>,
 }
 
 pub fn encode(windows: &[Window]) -> String {
@@ -96,12 +98,69 @@ pub fn encode(windows: &[Window]) -> String {
         {
             lines.push(format!("# window {x} {y} {width} {height}"));
         }
-        for (url, pinned) in &window.tabs {
-            let prefix = if *pinned { "* " } else { "" };
-            lines.push(prefix.to_owned() + &document(url).unwrap_or_else(|| HOME.into()));
+        for (i, (url, pinned)) in window.tabs.iter().enumerate() {
+            let prefix = if *pinned {
+                "* ".to_owned()
+            } else if let Some(g) = window.groups.get(&i) {
+                use std::fmt::Write as _;
+                let mut name = String::new();
+                for byte in g.name.bytes() {
+                    write!(name, "{byte:02x}").unwrap();
+                }
+                format!(
+                    "@{} {} {} {} ",
+                    g.id,
+                    COLORS[g.color],
+                    u8::from(g.expanded),
+                    name
+                )
+            } else {
+                String::new()
+            };
+            lines.push(prefix + &document(url).unwrap_or_else(|| HOME.into()));
         }
     }
     lines.join("\n")
+}
+
+fn metadata(text: &str, index: usize) -> Option<(TabGroup, &str)> {
+    let mut fields = text.strip_prefix('@')?.splitn(5, ' ');
+    let id = fields.next()?;
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let color = fields.next()?;
+    let color = COLORS.iter().position(|c| *c == color).unwrap_or(index % 8);
+    let expanded = match fields.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let hex = fields.next()?;
+    if !hex.is_ascii() || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let mut name = String::from_utf8(bytes).ok()?;
+    if name.chars().any(char::is_control) {
+        name = TabGroup::new(index, crate::desktop::korean()).name;
+    }
+    if name.trim().is_empty() {
+        return None;
+    }
+    Some((
+        TabGroup {
+            id: id.into(),
+            name,
+            color,
+            expanded,
+        },
+        fields.next()?,
+    ))
 }
 
 pub fn parse(data: &str) -> Vec<Window> {
@@ -122,6 +181,22 @@ pub fn parse(data: &str) -> Vec<Window> {
         if !valid {
             continue;
         }
+        let ordinal = current
+            .groups
+            .values()
+            .map(|s| &s.id)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let (set, line) = metadata(line, ordinal).map_or_else(
+            || {
+                let url = line
+                    .strip_prefix('@')
+                    .and_then(|v| v.splitn(5, ' ').nth(4))
+                    .unwrap_or(line);
+                (None, url)
+            },
+            |(s, url)| (Some(s), url),
+        );
         let pinned = line.starts_with("* ");
         let line = line.strip_prefix("* ").unwrap_or(line);
         let Ok(url) = Url::parse(line) else { continue };
@@ -130,6 +205,17 @@ pub fn parse(data: &str) -> Vec<Window> {
         }
         if identity(&url).is_some_and(|id| !seen.insert(id)) {
             continue;
+        }
+        if let Some(s) = set.filter(|_| !pinned) {
+            let i = current.tabs.len();
+            let prior = current.groups.iter().rev().find(|(_, v)| v.id == s.id);
+            if let Some((&prev, old)) = prior {
+                if prev + 1 == i {
+                    current.groups.insert(i, old.clone());
+                }
+            } else {
+                current.groups.insert(i, s);
+            }
         }
         current.tabs.push((url, pinned));
         count += 1;
@@ -275,5 +361,49 @@ mod window_tests {
         assert!(!visible(0, -500));
         assert!(!visible(i32::MAX, i32::MIN));
         assert!(Frame { x: -1400, ..screen }.visible_on(Frame { x: -1440, ..screen }));
+    }
+}
+
+#[test]
+fn groups_survive_admission_and_untrusted_names() {
+    let mut w = Window::default();
+    let mut g = TabGroup::new(3, false);
+    g.name = " # window 1 2 3 4 한글 / # ".into();
+    g.expanded = false;
+    for i in 0..10 {
+        w.tabs.push((
+            Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
+            false,
+        ));
+        if i >= 6 {
+            w.groups.insert(i, g.clone());
+        }
+    }
+    let text = encode(&[w]);
+    assert_eq!(text.lines().count(), 10);
+    let parsed = parse(&text);
+    assert_eq!(parsed[0].tabs.len(), LIMIT);
+    assert_eq!(parsed[0].groups.len(), 2);
+    assert_eq!(parsed[0].groups[&7], g);
+    assert_eq!(parse(&encode(&parsed)), parsed);
+    assert_eq!(
+        parse(&text.replace(" green ", " invalid "))[0].groups[&6].color,
+        0
+    );
+    assert!(parse(HOME)[0].groups.is_empty());
+}
+
+#[test]
+fn malformed_group_keeps_tab_and_control_names_reset() {
+    let line = format!("@{} red 2 410042 {HOME}", "a".repeat(32));
+    let saved = parse(&line);
+    assert_eq!(saved[0].tabs.len(), 1);
+    assert!(saved[0].groups.is_empty());
+    for hex in ["410042", "0a", "0d", "7f"] {
+        let saved = parse(&line.replace(" 2 ", " 0 ").replace("410042", hex));
+        assert_eq!(
+            saved[0].groups[&0].name,
+            TabGroup::new(0, crate::desktop::korean()).name
+        );
     }
 }

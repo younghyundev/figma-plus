@@ -87,8 +87,11 @@ fn create_view(tab: &Tab, url: Url, probe: bool, private: bool) -> tauri::Result
             }
             if let Some(existing) = picker::existing(&app, &url) {
                 let _ = strip::select(&existing);
-            } else if build_tab(&origin.window(), url, probe, private, false).is_err() {
-                eprintln!("Could not open tab");
+            } else {
+                match build_tab(&origin.window(), url, probe, private, false) {
+                    Ok(tab) => strip::groups::inherit(&origin, &tab),
+                    Err(_) => eprintln!("Could not open tab"),
+                }
             }
         });
     };
@@ -218,16 +221,22 @@ fn main() {
             handle.state::<strip::State>().lock().unwrap().persist = !smoke && !probe;
             if smoke {
                 picker::smoke();
-                tabs::smoke(&handle)?;
-                let home_window = Tab::all(&handle)
-                    .into_iter()
-                    .find(|w| !picker::background(w, false) && !policy::pinned(&handle, w.label()))
-                    .unwrap();
-                let background = Tab::all(&handle)
-                    .into_iter()
-                    .find(|t| picker::background(t, false) && !t.sleeping())
-                    .unwrap();
                 std::thread::spawn(move || {
+                    let (ready, started) = std::sync::mpsc::channel();
+                    let app = handle.clone();
+                    handle.run_on_main_thread(move || {
+                        tabs::smoke(&app).unwrap();
+                        let home_window = Tab::all(&app)
+                            .into_iter()
+                            .find(|w| !picker::background(w, false) && !policy::pinned(&app, w.label()))
+                            .unwrap();
+                        let background = Tab::all(&app)
+                            .into_iter()
+                            .find(|t| picker::background(t, false) && !t.sleeping())
+                            .unwrap();
+                        ready.send((home_window, background)).unwrap();
+                    }).unwrap();
+                    let Ok((home_window, background)) = started.recv() else { return };
                     let (check, result) = std::sync::mpsc::channel();
                     let mut smoke_test = desktop::CrashSmoke::default();
                     for step in -4i32..13 {
@@ -382,7 +391,7 @@ fn main() {
                         .unwrap_or(0);
             }
             let windows = if let Some(url) = explicit {
-                vec![session::Window { frame: None, tabs: vec![(url, false)] }]
+                vec![session::Window { groups: Default::default(), frame: None, tabs: vec![(url, false)] }]
             } else if probe {
                 vec![]
             } else {
@@ -397,7 +406,7 @@ fn main() {
                 urls.push((Url::parse(HOME)?, false))
             }
             let (url, pinned) = urls.remove(0);
-            let first = if !probe && !pinned && url.as_str() == HOME {
+            let first = if !probe && !pinned && !saved.groups.contains_key(&0) && url.as_str() == HOME {
                 show_home(&handle.get_window("workspace").unwrap(), false)?
             } else {
                 open(&handle, url, probe, false)?
@@ -406,6 +415,10 @@ fn main() {
                 policy::pin(&first, true)
             }
             tabs::restore(&first, urls, windows.collect(), false)?;
+            strip::groups::restore(&first.window(), saved.groups);
+            if strip::groups::membership(&first).is_some_and(|s| !s.expanded) {
+                strip::select(&first)?;
+            }
             if !probe {
                 let mut tick = 0;
                 std::thread::spawn(move || loop {
