@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 
 @interface FPStrip : NSView
+@property(strong) NSButton *updateButton;
 @property(assign) int (*flags)(const char *);
 - (void)applyGroups:(NSString *)data edit:(NSString *)focus;
 - (BOOL)checkMenus;
@@ -11,6 +12,8 @@
 - (void)remove:(NSString *)key;
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured;
 @end
+
+void fp_register_strip(FPStrip *strip);
 
 @interface FPGroupHeader : NSView <NSTextFieldDelegate>
 @property(weak) FPStrip *strip;

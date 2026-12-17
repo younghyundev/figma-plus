@@ -114,6 +114,19 @@ fn maintain(app: &AppHandle, used: u64, budget: u64, pressure: bool) {
     if host.is_minimized().unwrap_or(true) || Tab::all(app).iter().any(Tab::new_file_page) {
         return;
     }
+    park(&source);
+}
+
+pub fn smoke_park(app: &AppHandle) {
+    let source = strip::active(app).unwrap();
+    assert!(source.private() && parked(app).is_none());
+    park(&source);
+    assert!(parked(app).is_some());
+}
+
+fn park(source: &Tab) {
+    let app = source.app_handle();
+    let host = source.window();
     let w = Tab::new(
         &host,
         Url::parse(tabs::NEW_FILE).unwrap(),

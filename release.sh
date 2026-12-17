@@ -77,7 +77,7 @@ version=$(awk '
     /^\[/ { package_section = ($1 == "[package]") }
     package_section && /^version[[:space:]]*=/ { split($0, fields, "\""); print fields[2]; exit }
 ' "$src/Cargo.toml")
-case "$version" in ''|*[!0-9A-Za-z.+-]*) exit 1 ;; esac
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
 tag="v$version"
 echo "Preparing figma-plus $tag from $commit"
 
@@ -170,27 +170,63 @@ mkdir -p "$dist"
 mv -f "$tmp/$dmg" "$tmp/SHA256SUMS.txt" "$dist/"
 set -- gh release create "$tag" --target "$commit" --title "figma-plus $tag · macOS Universal" \
     --notes-file "${notes:-$root/NOTES.md}" --latest "$dist/$dmg" "$dist/SHA256SUMS.txt"
+print_arg() {
+    arg=$1
+    case "$arg" in
+        *[!A-Za-z0-9_./+-]*) ;;
+        *) printf '%s ' "$arg"; return ;;
+    esac
+    printf "'"
+    while [ "${arg%%"'"*}" != "$arg" ]; do
+        printf "%s%s" "${arg%%"'"*}" "'\\''"
+        arg=${arg#*"'"}
+    done
+    printf "%s' " "$arg"
+}
 if $publish; then
     step="cannot publish $tag"
     "$@"
 else
-    print_arg() {
-        arg=$1
-        case "$arg" in
-            *[!A-Za-z0-9_./+-]*) ;;
-            *) printf '%s ' "$arg"; return ;;
-        esac
-        printf "'"
-        while [ "${arg%%"'"*}" != "$arg" ]; do
-            printf "%s%s" "${arg%%"'"*}" "'\\''"
-            arg=${arg#*"'"}
-        done
-        printf "%s' " "$arg"
-    }
     # Keep gh's repository lookup independent of the caller's directory.
     printf '(cd '
     print_arg "$root"
     printf '&& '
     for value do print_arg "$value"; done
     echo ')'
+fi
+
+# Use the same commands for publishing and the copyable dry-run instructions.
+gist=dccabcf435a9e483e03e26d148132b39
+url="https://github.com/younghyundev/figma-webview/releases/tag/$tag"
+update_feed=$(cat <<'SCRIPT'
+set -eu
+file=$(mktemp)
+trap 'rm -f "$file"' EXIT
+published=$(gh release view "$tag" --json publishedAt --jq .publishedAt)
+printf '%s\n' "$published" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+printf '{"version":"%s","published":"%s","url":"%s"}\n' "$version" "$published" "$url" > "$file"
+gh gist edit "$gist" --filename latest.json "$file"
+gh gist view "$gist" --raw --filename latest.json | python3 -c '
+import json, sys
+with open(sys.argv[1]) as expected:
+    if json.load(sys.stdin) != json.load(expected):
+        sys.exit("latest.json does not match the release")
+' "$file"
+SCRIPT
+)
+print_feed_retry() {
+    printf "(cd "
+    print_arg "$root"
+    printf "&& tag='%s' && version='%s' && url='%s' && gist='%s' || exit 1\n%s\n)\n" "$tag" "$version" "$url" "$gist" "$update_feed"
+}
+if $publish; then
+    step="$tag is published. Check gh auth status for gist access, then retry the following commands"
+    if ! (export tag version url gist; sh -c "$update_feed"); then
+        echo "$step" >&2
+        print_feed_retry >&2
+        step="could not update or verify latest.json. Keep the existing release"
+        exit 1
+    fi
+else
+    print_feed_retry
 fi

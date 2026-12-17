@@ -189,6 +189,7 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     _plus=control(@"plus",localized(@"New file   ⌘T",@"새 파일   ⌘T"),self,@selector(run:));
     _plus.identifier=@"new-tab";
     _options=control(@"chevron.down",@"Tab options",self,@selector(optionsMenu:));
+    fp_register_strip(self);
     _scroll=[FPTabScroller new];
     // The strip occupies the title bar itself. AppKit's automatic top inset
     // otherwise gives drag autoscroll room to push the tabs out of view.
@@ -629,7 +630,7 @@ enum { FPFigma=4 };
     // Keep the clip origin and hit coordinates stable when a preview drops a header.
     CGFloat tabWidth=self.dragTabWidth;
     if (!tabWidth) {
-        CGFloat available=MAX(1,width-120-40-38-24);
+        CGFloat available=MAX(1,width-120-40-38-24-(self.updateButton.hidden ? 0 : 86));
         CGFloat extra=0;
         NSUInteger visible=0;
         for (FPCell *cell in self.cells) if (!cell.hidden) visible++;
@@ -641,6 +642,7 @@ enum { FPFigma=4 };
         [self.scroll.documentView setFrame:NSMakeRect(0,0,total,38)];
     }
     self.plus.frame=NSMakeRect(NSMaxX(self.scroll.frame)+7,7,24,24);
+    self.updateButton.frame=NSMakeRect(width-126,6,82,26);
     self.options.frame=NSMakeRect(width-40,0,40,38);
     CGFloat x=0;
     for (FPCell *c in self.cells) {
