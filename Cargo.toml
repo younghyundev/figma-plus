@@ -12,6 +12,7 @@ tauri = {version="2", features=["unstable"]}
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSString","std"] }
 libc = "0.2"
+serde_json = "1"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication","NSAlert","NSButton","NSControl","NSResponder","NSScreen","NSView","NSWindow","NSWindowTab","NSTextField","NSColor","NSFont","objc2-core-foundation", "NSGraphics", "NSPasteboard", "std"] }
 
 [features]

@@ -347,7 +347,7 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
         });
         if let Some((host, id)) = owner {
             if let Some(existing) = crate::picker::existing(app, &item.url) {
-                return select(&existing);
+                return crate::node_link::select(&existing, &item.url);
             }
             if let Some(host) = app.get_window(&host) {
                 let tab = crate::build_tab(&host, item.url.clone(), false, false, false)?;
@@ -368,7 +368,7 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
     let mut existing = None;
     for url in std::iter::once(&item.url).chain(rest) {
         if let Some(open) = crate::picker::existing(app, url) {
-            existing.get_or_insert(open);
+            existing.get_or_insert((open, url));
             continue;
         }
         let tab = Tab::new(&host, url.clone(), false, false);
@@ -377,8 +377,8 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
         tabs.push(tab);
     }
     if tabs.is_empty() {
-        if let Some(open) = existing {
-            select(&open)?;
+        if let Some((open, url)) = existing {
+            crate::node_link::select(&open, url)?;
         }
         return Ok(());
     }

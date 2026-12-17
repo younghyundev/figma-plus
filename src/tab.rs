@@ -41,7 +41,30 @@ fn batch_reload_never_focuses_crashed_tabs() {
     }
 }
 
+impl Page {
+    fn retarget(&mut self, target: &Url) -> bool {
+        match self {
+            Self::Sleeping(url) | Self::Crashed(url)
+                if crate::node_link::should_move(url, target) =>
+            {
+                *url = target.clone();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Tab {
+    pub fn retarget_unloaded(&self, target: &Url) -> bool {
+        self.host
+            .state::<Registry>()
+            .lock()
+            .unwrap()
+            .get_mut(&self.id)
+            .is_some_and(|r| r.page.retarget(target))
+    }
+
     pub fn new(host: &Window, url: Url, private: bool, home: bool) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let id = if home {
@@ -315,6 +338,18 @@ fn sleep_address(url: &Url) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retarget_only_unloaded_documents() {
+        let old = Url::parse("https://figma.com/design/A").unwrap();
+        let new = Url::parse("https://figma.com/design/A?node-id=1-2").unwrap();
+        let mut page = Page::Sleeping(old.clone());
+        assert!(page.retarget(&new));
+        assert!(matches!(&page, Page::Sleeping(url) if url == &new));
+        assert!(!page.retarget(&old));
+        assert!(Page::Crashed(old.clone()).retarget(&new));
+        assert!(!Page::Live("view".into(), old).retarget(&new));
+    }
+
     #[test]
     fn preserve_location_in_memory_only() {
         let url = Url::parse("https://www.figma.com/design/Key/Title?node-id=1-2#anchor").unwrap();

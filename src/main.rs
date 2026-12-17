@@ -16,6 +16,7 @@ mod desktop;
 mod export;
 mod links;
 mod memory;
+mod node_link;
 mod picker;
 mod policy;
 mod preload;
@@ -39,7 +40,7 @@ fn open_in(
     private: bool,
 ) -> tauri::Result<Tab> {
     if let Some(existing) = picker::existing(app, &url) {
-        strip::select(&existing)?;
+        node_link::select(&existing, &url)?;
         return Ok(existing);
     }
     let host = app.get_window(host).ok_or(tauri::Error::WindowNotFound)?;
@@ -71,6 +72,17 @@ fn build_tab(
     Ok(tab)
 }
 
+fn open_document(origin: &Tab, url: Url, probe: bool, private: bool) {
+    if let Some(existing) = picker::existing(origin.app_handle(), &url) {
+        let _ = node_link::select(&existing, &url);
+    } else {
+        match build_tab(&origin.window(), url, probe, private, false) {
+            Ok(tab) => strip::groups::inherit(origin, &tab),
+            Err(_) => eprintln!("Could not open tab"),
+        }
+    }
+}
+
 fn create_view(
     tab: &Tab,
     url: Url,
@@ -87,7 +99,7 @@ fn create_view(
     let source = tab.label().to_owned();
     let title_target = source.clone();
     let source_view = label.clone();
-    let open_document = move |url: Url| {
+    let request_document = move |url: Url| {
         let app = handle.clone();
         let from = source.clone();
         let sender = source_view.clone();
@@ -100,17 +112,10 @@ fn create_view(
             if preload::hidden(&origin) {
                 return;
             }
-            if let Some(existing) = picker::existing(&app, &url) {
-                let _ = strip::select(&existing);
-            } else {
-                match build_tab(&origin.window(), url, probe, private, false) {
-                    Ok(tab) => strip::groups::inherit(&origin, &tab),
-                    Err(_) => eprintln!("Could not open tab"),
-                }
-            }
+            open_document(&origin, url, probe, private);
         });
     };
-    let navigate = open_document.clone();
+    let navigate = request_document.clone();
     let owner = tab.label().to_owned();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(url))
         // Set Figma's per-tab opt-out before its desktop handoff check, including
@@ -133,11 +138,12 @@ fn create_view(
         })
         .on_new_window(move |url, _| {
             if session::document(&url).is_some() {
-                open_document(url);
+                request_document(url);
             }
             tauri::webview::NewWindowResponse::Deny
         })
         .on_page_load(move |window, payload| {
+            node_link::page_load(&window, payload.event());
             if probe && payload.event() == PageLoadEvent::Finished && allowed(payload.url()) {
                 eprintln!("Figma page loaded");
                 if window.eval(include_str!("probe.js")).is_err() {
@@ -303,13 +309,16 @@ fn main() {
                                         .find(|w| policy::pinned(&app, w.label()))
                                         .unwrap();
                                     strip::close(&waiting).unwrap();
+                                    node_link::smoke(&inactive, &visible).unwrap();
                                     tabs::smoke_sleep(&app, &inactive, &visible).unwrap();
                                 } else if step == 2 {
                                     assert_eq!(app.webviews().len(), 1);
                                     assert!(inactive.sleeping());
+                                    node_link::smoke_sleeping(&inactive).unwrap();
                                     let before = strip::order(&app,"workspace");
                                     tabs::action_in(&app, "tab-2","workspace").unwrap();
                                     assert!(strip::Caption::selected(&inactive));
+                                    assert_eq!(inactive.original_url().unwrap().query(), Some("node-id=7-8"));
                                     desktop::check_rate(&inactive,true,false);
                                     desktop::check_rate(&visible,false,false);
                                     assert_eq!(before, strip::order(&app,"workspace"));
