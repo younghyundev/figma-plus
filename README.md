@@ -80,11 +80,15 @@ In **Tabs → Memory Limit**, choose Off (default), 2, 4 or 8 GiB. The app check
 
 **Tabs → Tab Memory** shows the main WebContent process footprint for each loaded tab. Sleeping tabs have no webview. Shared processes count once. The total excludes the host app, GPU, network services and unavailable readings. The app checks for a private WKWebView selector before using it. This selector may stop working on other macOS versions and is unsuitable for App Store distribution. The app sends no diagnostics to a server.
 
-The smoke test uses a temporary session to check deep sleep, tab order, keyboard wake, deferred restore and close history. It also checks two Blob downloads and the crash screen and reload after terminating a renderer. It samples WebContent memory without opening your documents. To compare editor performance, use the same documents, tab count, zoom and idle time in both apps. Measure whole-app performance separately for each app.
+The smoke test uses a temporary session to check deep sleep, tab order, keyboard wake, deferred restore and close history. It checks six Blob downloads, including original images and WebP conversions. After terminating a renderer, it checks the crash screen and reload. It samples WebContent memory without opening your documents. To compare editor performance, use the same documents, tab count, zoom and idle time in both apps. Measure whole-app performance separately for each app.
 
 ## Exports and downloads
 
 Figma exports and downloads first go to the user-only temporary folder `$TMPDIR/figma-plus-downloads`. A save sheet attached to the document window lets you choose where to save each file. The sheet opens the last chosen folder, or Downloads the first time. The app stores the folder in the user-only `export-folder.txt` beside the tab snapshot. Cancelling leaves no file at the chosen destination.
+
+For a single PNG or JPEG, choose **Original** or **WebP** from the **Format** menu in the save sheet. Changing the format updates the extension and keeps the name you typed. The app remembers your choice in `export-format.txt` beside the folder setting. Private windows always start with Original and leave that preference unchanged.
+
+WebP uses lossless compression for PNGs, including transparency, and quality 90 for JPEGs. The app embeds non-sRGB RGB profiles such as Display P3. It omits the profile for sRGB and untagged images. Each side must be at most 16,383 pixels. Original files and ZIP archives are saved unchanged. The app bundle includes the [WebP license notices](WebP-LICENSE.txt).
 
 The app accepts `blob:`, `data:` and `https:` downloads only from allowed Figma pages. Tabs with downloads in progress are excluded from automatic sleep and Review Inactive Tabs. If you close a tab or its WebContent process crashes during a transfer, the app discards the unfinished download and alerts you. You can still save completed downloads after closing the tab. Saving to another volume copies the file. At startup the app removes temporary folders left by processes that have exited.
 

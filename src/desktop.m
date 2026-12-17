@@ -326,14 +326,86 @@ void fp_cancel_save(uint64_t ticket) {
     if (cancel) cancel();
 }
 
+static NSString *formatName(NSString *name, NSString *ext, BOOL webp) {
+    if (!name.length) return @"";
+    NSString *suffix=name.pathExtension.lowercaseString;
+    BOOL image=[@[@"png",@"jpg",@"jpeg"] containsObject:suffix];
+    BOOL converted=[name.lowercaseString hasSuffix:@".webp"];
+    if (webp ? converted : image) return name;
+    if (webp ? image : converted)
+        name=[name substringToIndex:name.length-(webp ? suffix.length+1 : 5)];
+    NSString *dot=[name hasSuffix:@"."] ? @"" : @".";
+    return [name stringByAppendingFormat:@"%@%@",dot,webp ? @"webp" : ext];
+}
+
+int fp_check_format_names(void) {
+    @autoreleasepool {
+        return [formatName(@"",@"jpg",YES) isEqualToString:@""] &&
+            [formatName(@"foo.",@"png",YES) isEqualToString:@"foo.webp"] &&
+            [formatName(@"photo.WEBP",@"png",YES) isEqualToString:@"photo.WEBP"] &&
+            [formatName(@"icon.v2",@"png",YES) isEqualToString:@"icon.v2.webp"] &&
+            [formatName(@"a.JpEg",@"jpg",YES) isEqualToString:@"a.webp"] &&
+            [formatName(@"a.JPG",@"jpeg",YES) isEqualToString:@"a.webp"] &&
+            [formatName(@"a.jpeg",@"jpg",NO) isEqualToString:@"a.jpeg"] &&
+            [formatName(formatName(@"a.jpeg",@"jpeg",YES),@"jpeg",NO) isEqualToString:@"a.jpeg"];
+    }
+}
+
+@interface FPExportFormat : NSPopUpButton
+@property(weak) NSSavePanel *panel;
+@property(copy) NSString *original;
+@end
+
+@implementation FPExportFormat
+- (void)changeFormat:(id)sender {
+    self.panel.nameFieldStringValue=formatName(self.panel.nameFieldStringValue,self.original,
+                                                self.indexOfSelectedItem==1);
+}
+@end
+
+static FPExportFormat *formatPopup(NSString *ext) {
+    FPExportFormat *popup=[[FPExportFormat alloc] initWithFrame:NSZeroRect pullsDown:NO];
+    popup.original=ext;
+    BOOL png=[ext.lowercaseString isEqualToString:@"png"];
+    [popup addItemWithTitle:png ? local(@"Original (PNG)",@"원본(PNG)") :
+                                  local(@"Original (JPEG)",@"원본(JPEG)")];
+    [popup addItemWithTitle:@"WebP"];
+    popup.target=popup;
+    popup.action=@selector(changeFormat:);
+    [popup sizeToFit];
+    return popup;
+}
+
+int fp_check_format(void) {
+    FPExportFormat *popup=formatPopup(@"PNG");
+    return popup.numberOfItems==2 && [popup.lastItem.title isEqualToString:@"WebP"] &&
+        [formatName(@"edited.v2.PNG",@"PNG",YES) isEqualToString:@"edited.v2.webp"] &&
+        [formatName(@"edited.v2.webp",@"PNG",NO) isEqualToString:@"edited.v2.PNG"] &&
+        [formatName(@"edited",@"jpeg",YES) isEqualToString:@"edited.webp"];
+}
+
 void fp_save(uint64_t ticket, void *raw, const char *directory, const char *name,
-             void *context, void (*reply)(void *, const char *)) {
+             const char *extension, int webp, void *context, void (*reply)(void *, const char *, int)) {
     NSWindow *window=(__bridge NSWindow *)raw;
     NSSavePanel *panel=NSSavePanel.savePanel;
     panel.directoryURL=[NSURL fileURLWithPath:[NSString stringWithUTF8String:directory] isDirectory:YES];
     panel.nameFieldStringValue=[NSString stringWithUTF8String:name];
     panel.canCreateDirectories=YES;
     panel.extensionHidden=NO;
+    FPExportFormat *popup=nil;
+    if (extension) {
+        popup=formatPopup([NSString stringWithUTF8String:extension]);
+        popup.panel=panel;
+        [popup selectItemAtIndex:webp ? 1 : 0];
+        NSTextField *label=[NSTextField labelWithString:local(@"Format:",@"형식:")];
+        popup.accessibilityTitleUIElement=label;
+        NSStackView *row=[NSStackView stackViewWithViews:@[label,popup]];
+        row.orientation=NSUserInterfaceLayoutOrientationHorizontal;
+        row.alignment=NSLayoutAttributeCenterY;
+        row.edgeInsets=NSEdgeInsetsMake(6,12,6,12);
+        [row setFrameSize:row.fittingSize];
+        panel.accessoryView=row;
+    }
     if (!cancelSaves) cancelSaves=[NSMutableDictionary new];
     // Only the first completion may consume the Rust box, even if cancel reenters.
     __weak NSSavePanel *weakPanel=panel;
@@ -341,7 +413,7 @@ void fp_save(uint64_t ticket, void *raw, const char *directory, const char *name
         if (!cancelSaves[@(ticket)]) return;
         NSURL *url=result==NSModalResponseOK ? weakPanel.URL : nil;
         [cancelSaves removeObjectForKey:@(ticket)];
-        reply(context, url.fileURL ? url.path.UTF8String : NULL);
+        reply(context, url.fileURL ? url.path.UTF8String : NULL, popup.indexOfSelectedItem==1);
     };
     cancelSaves[@(ticket)]=^{
         finish(NSModalResponseCancel);
@@ -351,13 +423,26 @@ void fp_save(uint64_t ticket, void *raw, const char *directory, const char *name
     else [panel beginWithCompletionHandler:finish];
 }
 
-void fp_export_failed(void *raw, int interrupted) {
+void fp_export_failed(void *raw, int reason) {
     NSWindow *window=(__bridge NSWindow *)raw;
     NSAlert *alert=[NSAlert new];
     alert.messageText=local(@"Export failed",@"내보내지 못했습니다");
-    alert.informativeText=interrupted
+    alert.informativeText=reason==1
         ? local(@"The tab closed before the export finished.",@"내보내기가 끝나기 전에 탭 연결이 끊겼습니다.")
         : local(@"Check the destination folder and try again.",@"저장할 폴더를 확인한 뒤 다시 시도하세요.");
+    if (reason>=2) {
+        alert.messageText=local(@"Couldn’t convert to WebP",@"WebP로 변환하지 못했습니다");
+        if (reason==2)
+            alert.informativeText=local(@"Width and height must each be 16,383 pixels or less.",
+                                        @"가로와 세로가 각각 16,383픽셀 이하여야 합니다.");
+        else if (reason==5)
+            alert.informativeText=local(@"Animated images can’t be converted to WebP.",
+                                        @"움직이는 이미지는 WebP로 변환하지 않습니다.");
+        else if (reason==3)
+            alert.informativeText=local(@"Couldn’t read the image.",@"이미지를 읽지 못했습니다.");
+        else
+            alert.informativeText=local(@"Couldn’t encode the image.",@"이미지를 압축하지 못했습니다.");
+    }
     if (window) [alert beginSheetModalForWindow:window completionHandler:nil];
     else [alert runModal];
 }
