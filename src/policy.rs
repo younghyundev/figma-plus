@@ -15,11 +15,13 @@ pub struct Closed {
     pub id: String,
     pub title: String,
     pub url: Url,
+    pub group: Option<strip::groups::TabGroup>,
+    pub rest: Option<Vec<Url>>,
 }
 pub type State = Mutex<Policy>;
 #[derive(Default)]
 pub struct Policy {
-    pinned: HashSet<String>,
+    pub(crate) pinned: HashSet<String>,
     pub status: bool,
     timers: HashMap<String, (Url, Instant)>,
     pub budget: u64,
@@ -57,6 +59,7 @@ pub fn pin(w: &Tab, yes: bool) {
         p.pinned.remove(w.label());
     }
     drop(p);
+    strip::groups::pins(&w.window());
     let old = w.title().unwrap_or_default();
     title(w, &old)
 }
@@ -86,6 +89,8 @@ pub fn closed_item(w: &Tab) -> Option<Closed> {
     Some(Closed {
         id: w.label().to_owned(),
         title: w.title().unwrap_or_default(),
+        group: strip::groups::membership(w),
+        rest: None,
         url: reopen_url(w.url().ok()?, w.private())?,
     })
 }
@@ -118,7 +123,7 @@ pub fn action(app: &AppHandle, current: Option<Tab>, id: &str) -> tauri::Result<
         "reopen" => {
             let target = state.lock().unwrap().closed.pop_front();
             if let Some(item) = target {
-                if let Err(err) = crate::open(app, item.url.clone(), false, false) {
+                if let Err(err) = strip::groups::reopen(app, &item) {
                     state.lock().unwrap().push(item);
                     return Err(err);
                 }
@@ -412,6 +417,8 @@ mod tests {
             p.push(Closed {
                 id: i.to_string(),
                 title: format!("File {i}"),
+                group: None,
+                rest: None,
                 url: Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
             })
         }

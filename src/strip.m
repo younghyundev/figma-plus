@@ -70,6 +70,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(copy) NSString *name;
 @property(copy) NSString *symbol;
 @property(copy) NSString *ram;
+@property(strong) FPGroupHeader *group;
 @property BOOL selectedTab;
 @property BOOL hovering;
 @property(strong) NSButton *closeButton;
@@ -103,9 +104,18 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 - (void)drawRect:(NSRect)dirty {
     CGFloat width=NSWidth(self.bounds);
+    if (self.group) {
+        NSBezierPath *chip=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2,7,width-4,24) xRadius:5 yRadius:5];
+        if (self.selectedTab || self.hovering) {
+            [(self.selectedTab ? gray(255,44) : [NSColor.labelColor colorWithAlphaComponent:.08]) setFill];
+            [chip fill];
+            [[NSColor.labelColor colorWithAlphaComponent:.14] setStroke]; [chip stroke];
+        }
+    } else {
     fill(self.bounds,self.selectedTab ? gray(255,44) : self.hovering ? gray(230,55) : gray(240,30));
     separator(width-1);
     if (!self.selectedTab) fill(NSMakeRect(0,37,width,1),gray(219,64));
+    }
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.lineBreakMode=NSLineBreakByTruncatingTail;
     NSColor *ink=self.selectedTab || self.hovering ? NSColor.labelColor : NSColor.secondaryLabelColor;
@@ -134,7 +144,12 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     if (!self.hidden && NSPointInRect(point,self.frame)) {
         NSPoint local=[self.documentView convertPoint:point fromView:self.superview];
         for (FPCell *cell in self.documentView.subviews) {
-            if (![cell isKindOfClass:FPCell.class] || !NSPointInRect(local,cell.frame)) continue;
+            if ([(NSView *)cell isKindOfClass:FPGroupHeader.class]) {
+                FPGroupHeader *h=(FPGroupHeader *)(NSView *)cell;
+                if (NSPointInRect(local,NSMakeRect(NSMinX(h.frame),0,h.labelWidth,38))) return h;
+                continue;
+            }
+            if (![cell isKindOfClass:FPCell.class] || cell.hidden || !NSPointInRect(local,cell.frame)) continue;
             NSPoint inner=[cell convertPoint:local fromView:self.documentView];
             if (!cell.closeButton.hidden && NSPointInRect(inner,cell.closeButton.frame))
                 return cell.closeButton;
@@ -159,11 +174,15 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
 @property(strong) NSMutableArray<FPCell *> *cells;
 @property(copy) NSString *active;
 @property(copy) NSString *homeRAM,*homeKey;
+@property(strong) NSMutableDictionary<NSString *,FPGroupHeader *> *headers;
 @property BOOL reveal;
+@property CGFloat dragTabWidth;
+@property(weak) FPGroupHeader *pendingEditor;
 @end
 @implementation FPStrip
 - (instancetype)initWithFrame:(NSRect)frame {
     if (!(self=[super initWithFrame:frame])) return nil;
+    _headers=[NSMutableDictionary new];
     _cells=[NSMutableArray new];
     _home=control(@"house",localized(@"Home   ⌘O",@"홈   ⌘O"),self,@selector(run:));
     _home.identifier=@"home";
@@ -199,9 +218,31 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     }
     return nil;
 }
+- (void)moveUngrouped:(FPCell *)cell left:(CGFloat)left width:(CGFloat)width {
+    NSUInteger index=MIN(self.cells.count-1,(NSUInteger)floor(left/width+0.5));
+    NSUInteger from=[self.cells indexOfObjectIdenticalTo:cell];
+    if (from!=index) {
+        [self.cells removeObjectAtIndex:from];
+        [self.cells insertObject:cell atIndex:index];
+        self.invoke([NSString stringWithFormat:@"move/%@/%lu",cell.key,(unsigned long)index]);
+        self.needsLayout=YES;
+        [self layoutSubtreeIfNeeded];
+    }
+}
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)down {
     if (!self.invoke) return;
     self.invoke(cell.identifier);
+    if (self.headers.count) [self layoutSubtreeIfNeeded];
+    // Capture widths before the preview changes the strip order or removes a header.
+    BOOL grouped=self.headers.count>0;
+    CGFloat initialWidth=NSWidth(cell.frame);
+    if (grouped) self.dragTabWidth=initialWidth;
+    CGFloat initialLeft=NSMinX(cell.frame);
+    CGFloat limit=NSWidth([self.scroll.documentView bounds])-initialWidth;
+    NSMutableString *geometry=[NSMutableString stringWithFormat:@",%.8f",initialWidth];
+    if (grouped) for (FPCell *tab in self.cells) {
+        if ([tab.group.firstKey isEqual:tab.key]) [geometry appendFormat:@",%.8f",tab.group.labelWidth];
+    }
     NSPoint start=down.locationInWindow;
     BOOL outside=NO, dragging=NO;
     CGFloat grab=[cell convertPoint:start fromView:nil].x;
@@ -211,17 +252,23 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
         NSPoint local=[self convertPoint:e.locationInWindow fromView:nil];
         outside=self.cells.count>1 && !NSPointInRect(local,NSInsetRect(self.bounds,-20,-20));
         cell.alphaValue=outside ? 0.48 : 1;
+        NSView *doc=self.scroll.documentView;
+        CGFloat rawLeft=[doc convertPoint:e.locationInWindow fromView:nil].x-grab;
         if (e.type==NSEventTypeLeftMouseUp) {
             NSPoint screen=[self.window convertPointToScreen:e.locationInWindow];
             NSInteger number=[NSWindow windowNumberAtPoint:screen belowWindowWithWindowNumber:0];
             FPStrip *other=[self otherStrip:[NSApp windowWithWindowNumber:number]];
-            if (other && NSPointInRect(screen,[other.window convertRectToScreen:[other convertRect:other.bounds toView:nil]]))
-                self.invoke([NSString stringWithFormat:@"join/%@/%@",cell.key,other.active]);
+            BOOL join=other && NSPointInRect(screen,[other.window convertRectToScreen:[other convertRect:other.bounds toView:nil]]);
+            if (dragging && grouped) {
+                if (join || outside) self.invoke([@"group/preview/" stringByAppendingString:cell.key]);
+                else self.invoke([NSString stringWithFormat:@"group/drop/%@/%.8f%@",cell.key,rawLeft,geometry]);
+            }
+            if (join) self.invoke([NSString stringWithFormat:@"join/%@/%@",cell.key,other.active]);
             else if (outside) self.invoke([@"detach/" stringByAppendingString:cell.key]);
             break;
         }
-        if (outside || fabs(e.locationInWindow.x-start.x)<4) continue;
-        NSView *doc=self.scroll.documentView;
+        if (outside || (grouped ? (!dragging && fabs(rawLeft-initialLeft)<12.5) :
+                                  fabs(e.locationInWindow.x-start.x)<4)) continue;
         if (!dragging) {
             dragging=YES;
             if (doc.subviews.lastObject!=cell)
@@ -230,17 +277,17 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
         [doc autoscroll:e];
         CGFloat width=MAX(1,NSWidth(cell.frame));
         CGFloat left=MIN(NSWidth(doc.bounds)-width,MAX(0,[doc convertPoint:e.locationInWindow fromView:nil].x-grab));
-        NSUInteger index=MIN(self.cells.count-1,(NSUInteger)floor(left/width+0.5));
-        NSUInteger from=[self.cells indexOfObjectIdenticalTo:cell];
-        if (from!=index) {
-            [self.cells removeObjectAtIndex:from];
-            [self.cells insertObject:cell atIndex:index];
-            self.invoke([NSString stringWithFormat:@"move/%@/%lu",cell.key,(unsigned long)index]);
-            self.needsLayout=YES;
+        if (grouped) {
+            rawLeft=[doc convertPoint:e.locationInWindow fromView:nil].x-grab;
+            self.invoke([NSString stringWithFormat:@"group/preview/%@/%.8f%@",cell.key,rawLeft,geometry]);
             [self layoutSubtreeIfNeeded];
+            left=MAX(0,MIN(limit,rawLeft));
+        } else {
+            [self moveUngrouped:cell left:left width:width];
         }
         [cell setFrameOrigin:NSMakePoint(left,0)];
     }
+    self.dragTabWidth=0;
     cell.alphaValue=1;
     if (dragging) {
         // Frame moves can leave cached pixels under overlapping tabs. RAM
@@ -323,11 +370,26 @@ enum { FPFigma=4 };
     if (flags & FPShare) [self addCopy:menu command:[@"copy/" stringByAppendingString:tab.key]];
     if (flags & FPLive) [self add:menu text:localized(@"Reload",@"다시 로드")
         command:[@"reload/" stringByAppendingString:tab.key]];
+    if (!pinned) {
+        if (!menu.itemArray.lastObject.separatorItem) [menu addItem:NSMenuItem.separatorItem];
+        if (tab.group) [self add:menu text:localized(@"Remove from Tab Group",@"탭 그룹에서 제거")
+            command:[@"group/remove/" stringByAppendingString:tab.key]];
+        NSMenuItem *add=[menu addItemWithTitle:localized(@"Add to Tab Group",@"탭 그룹에 추가") action:nil keyEquivalent:@""];
+        add.representedObject=@"add-group";
+        NSMenu *sub=[NSMenu new]; add.submenu=sub;
+        [self add:sub text:localized(@"New Tab Group",@"새 탭 그룹") command:[@"group/new/" stringByAppendingString:tab.key]];
+        for (FPCell *other in self.cells) {
+            FPGroupHeader *h=other.group;
+            if (h==tab.group || ![other.key isEqual:h.firstKey]) continue;
+            if (sub.numberOfItems==1) [sub addItem:NSMenuItem.separatorItem];
+            [self add:sub text:h.name command:[NSString stringWithFormat:@"group/add/%@/%@",tab.key,h.groupID]];
+        }
+    }
     if (flags & FPShare) [self add:menu text:localized(@"Open in Browser",@"브라우저에서 열기")
         command:[@"browser/" stringByAppendingString:tab.key]];
     if (flags & FPFigma) [self add:menu text:localized(@"Open in Figma App",@"Figma 앱에서 열기")
         command:[@"figma/" stringByAppendingString:tab.key]];
-    if (flags & (FPShare|FPLive)) [menu addItem:NSMenuItem.separatorItem];
+    if (!pinned || (flags & (FPShare|FPLive))) [menu addItem:NSMenuItem.separatorItem];
     [self add:menu text:localized(@"Close Other Tabs",@"다른 탭 닫기") command:[@"others/" stringByAppendingString:tab.key]];
     [self add:menu text:localized(@"Close All Tabs",@"모든 탭 닫기") command:@"close-all"];
     return menu;
@@ -340,6 +402,84 @@ enum { FPFigma=4 };
     }
     return commands;
 }
+- (void)openPendingEditor:(FPGroupHeader *)header {
+    if (header!=self.pendingEditor) return;
+    self.pendingEditor=nil;
+    if (self.headers[header.groupID]!=header) return;
+    [self layoutSubtreeIfNeeded];
+    [header scrollRectToVisible:NSMakeRect(0,0,header.labelWidth,38)];
+    [header editGroup];
+}
+// Exercise preview layout in isolation without changing the live model.
+- (int)checkDragLayout {
+    FPCell *pin=[self lookup:@"pin"], *tab=[self lookup:@"tab"];
+    NSView *doc=self.scroll.documentView;
+    for (NSNumber *width in @[@500,@800,@1100]) {
+        [self setFrameSize:NSMakeSize(width.doubleValue,38)];
+        [self applyGroups:@"pin\ntab g 0 1 Long group name for the width test" edit:@""];
+        [self layoutSubtreeIfNeeded];
+        [tab scrollRectToVisible:tab.bounds];
+        CGFloat initial=NSWidth(tab.frame);
+        NSRect viewport=self.scroll.frame, document=doc.frame;
+        NSPoint point=[doc convertPoint:NSMakePoint(NSMinX(tab.frame)+13,0) toView:self];
+        self.dragTabWidth=initial;
+        [self applyGroups:@"pin\ntab" edit:@""];
+        [self layoutSubtreeIfNeeded];
+        if (self.headers.count || !NSEqualRects(viewport,self.scroll.frame) ||
+            !NSEqualRects(document,doc.frame) || NSWidth(tab.frame)!=initial ||
+            [doc convertPoint:point fromView:self].x!=NSWidth(document)-12-initial+13) return 12;
+        self.dragTabWidth=0;
+        self.needsLayout=YES;
+        [self layoutSubtreeIfNeeded];
+        if (NSWidth(doc.frame)==NSWidth(document) && NSWidth(tab.frame)==initial) return 13;
+    }
+    CGFloat width=NSWidth(tab.frame);
+    __block NSString *move=nil;
+    self.invoke=^(NSString *command) { move=command; };
+    [self moveUngrouped:tab left:0 width:width];
+    if (self.cells.firstObject!=tab || ![move isEqual:@"move/tab/0"]) return 14;
+    [self moveUngrouped:pin left:0 width:width];
+    if (self.cells.firstObject!=pin || ![move isEqual:@"move/pin/0"]) return 15;
+    return 0;
+}
+- (int)checkGroup:(const char **)lastClose {
+    FPGroupHeader *header=self.headers.allValues.firstObject;
+    if (!header) return 2;
+    FPCell *cell=[self lookup:header.firstKey];
+    if (!cell) return 3;
+    if (cell.selectedTab) return 4;
+    if (![header acceptsFirstMouse:nil]) return 5;
+    // Smoke checks the group before the queued menu action can run.
+    if (self.pendingEditor) [self openPendingEditor:header];
+    FPCell *previous=[self lookup:self.active];
+    NSString *key=self.active;
+    int failure=[header checkEditorWithSelection:^{
+        [self update:cell.key title:cell.name icon:cell.symbol ram:cell.ram active:YES];
+        [self update:key title:previous.name icon:previous.symbol ram:previous.ram active:YES];
+    }];
+    *lastClose=header.lastCloseReason ?: "none";
+    if (failure) return failure;
+    [self layoutSubtreeIfNeeded];
+    cell.hovering=YES;
+    for (NSInteger clicks=1;clicks<=2;clicks++) {
+        NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
+            modifierFlags:0 timestamp:0 windowNumber:self.window.windowNumber context:nil
+            eventNumber:clicks clickCount:clicks pressure:1];
+        [header mouseDown:event];
+        if (clicks==1) {
+            if (self.reveal) return 6;
+            if (header.expanded) return 7;
+            if (!cell.hidden) return 8;
+            if (cell.hovering) return 9;
+        }
+    }
+    if (!header.expanded) return 10;
+    if (cell.hidden) return 11;
+    FPStrip *fixture=[[FPStrip alloc] initWithFrame:self.bounds];
+    [fixture update:@"pin" title:@"★ Pin" icon:@"" ram:nil active:NO];
+    [fixture update:@"tab" title:@"Tab" icon:@"" ram:nil active:NO];
+    return [fixture checkDragLayout];
+}
 - (BOOL)checkMenus {
     FPCell *tab=[self lookup:self.active];
     if (!tab) return NO;
@@ -351,9 +491,11 @@ enum { FPFigma=4 };
     }
     if (![expected containsObject:@"join"]) return NO;
     [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"reload",
-        @"browser",@"-",@"others",@"close-all"]];
+        @"-",@"add-group",@"browser",@"-",@"others",@"close-all"]];
     if (self.flags && (self.flags(tab.key.UTF8String) & FPFigma))
         [expected insertObject:@"figma" atIndex:[expected indexOfObject:@"browser"]+1];
+    NSMenu *sub=[menu itemAtIndex:[expected indexOfObject:@"add-group"]].submenu;
+    if (sub.numberOfItems!=1 || ![sub.itemArray.firstObject.representedObject hasPrefix:@"group/new/"]) return NO;
     return [[self commands:menu] isEqual:expected] &&
         [[self commands:home] isEqual:@[@"copy-home",@"-",@"reload",@"-",@"close-all"]] &&
         [[menu itemAtIndex:[expected indexOfObject:@"copy"]].keyEquivalent isEqual:@"l"] &&
@@ -405,6 +547,7 @@ enum { FPFigma=4 };
     }
     [self alignLights];
     if (active && ![key isEqual:self.active]) {
+        for (FPGroupHeader *header in self.headers.allValues) [header selectionChanged];
         self.active=key;
         self.needsDisplay=YES;
         self.home.contentTintColor=home ? NSColor.labelColor : NSColor.secondaryLabelColor;
@@ -429,24 +572,86 @@ enum { FPFigma=4 };
 - (void)remove:(NSString *)key {
     FPCell *c=[self lookup:key];
     if (!c) return;
-    if ([self.active isEqual:key]) self.active=nil;
+    if ([self.active isEqual:key]) {
+        for (FPGroupHeader *header in self.headers.allValues) [header selectionChanged];
+        self.active=nil;
+    }
     [c removeFromSuperview]; [self.cells removeObject:c];
-    self.needsLayout=YES; self.reveal=YES;
+    self.needsLayout=YES;
+}
+- (void)applyGroups:(NSString *)data edit:(NSString *)focus {
+    NSMutableArray *order=[NSMutableArray new];
+    NSMutableDictionary *next=[NSMutableDictionary new];
+    for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
+        if (!line.length) continue;
+        NSArray<NSString *> *parts=[line componentsSeparatedByString:@" "];
+        FPCell *cell=[self lookup:parts.firstObject];
+        if (!cell) continue;
+        [order addObject:cell];
+        FPGroupHeader *h=nil;
+        if (parts.count>=5) {
+            NSString *key=parts[1];
+            h=next[key];
+            if (!h) {
+                h=self.headers[key] ?: [FPGroupHeader new];
+                h.groupID=key; h.strip=self; h.firstKey=cell.key;
+                h.color=parts[2].integerValue; h.expanded=parts[3].boolValue;
+                h.name=[[parts subarrayWithRange:NSMakeRange(4,parts.count-4)] componentsJoinedByString:@" "];
+                h.accessibilityLabel=h.name; h.accessibilityExpanded=h.expanded;
+                h.accessibilityRole=NSAccessibilityButtonRole; h.accessibilityElement=YES;
+                if (!h.superview) [self.scroll.documentView addSubview:h positioned:NSWindowBelow relativeTo:nil];
+                h.needsDisplay=YES;
+                next[key]=h;
+            }
+        }
+        cell.group=h;
+        cell.hidden=h && !h.expanded;
+        if (cell.hidden) {
+            cell.hovering=NO;
+            cell.closeButton.hidden=YES;
+        }
+        cell.needsDisplay=YES;
+    }
+    for (NSString *key in self.headers) if (!next[key]) [self.headers[key] removeFromSuperview];
+    self.headers=next;
+    if (order.count==self.cells.count) self.cells=order;
+    self.needsLayout=YES;
+    FPGroupHeader *header=next[focus];
+    if (header) {
+        self.pendingEditor=header;
+        dispatch_async(dispatch_get_main_queue(), ^{ [self openPendingEditor:header]; });
+    }
 }
 - (void)layout {
     [super layout];
     [self alignLights];
     CGFloat width=NSWidth(self.bounds);
-    CGFloat available=MAX(1,width-120-40-38-24);
-    CGFloat tabWidth=MAX(152,MIN(220,floor(available/MAX(1,self.cells.count))));
-    CGFloat total=tabWidth*self.cells.count;
-    self.home.frame=NSMakeRect(80,0,40,38);
-    self.scroll.frame=NSMakeRect(120,0,MIN(available,total),38);
-    [self.scroll.documentView setFrame:NSMakeRect(0,0,total,38)];
+    // Keep the clip origin and hit coordinates stable when a preview drops a header.
+    CGFloat tabWidth=self.dragTabWidth;
+    if (!tabWidth) {
+        CGFloat available=MAX(1,width-120-40-38-24);
+        CGFloat extra=0;
+        NSUInteger visible=0;
+        for (FPCell *cell in self.cells) if (!cell.hidden) visible++;
+        for (FPGroupHeader *h in self.headers.allValues) extra+=h.labelWidth+(h.expanded ? 12 : 0);
+        tabWidth=MAX(152,MIN(220,floor((available-extra)/MAX(1,visible))));
+        CGFloat total=tabWidth*visible+extra;
+        self.home.frame=NSMakeRect(80,0,40,38);
+        self.scroll.frame=NSMakeRect(120,0,MIN(available,total),38);
+        [self.scroll.documentView setFrame:NSMakeRect(0,0,total,38)];
+    }
     self.plus.frame=NSMakeRect(NSMaxX(self.scroll.frame)+7,7,24,24);
     self.options.frame=NSMakeRect(width-40,0,40,38);
     CGFloat x=0;
     for (FPCell *c in self.cells) {
+        FPGroupHeader *h=c.group;
+        if ([h.firstKey isEqual:c.key]) {
+            NSUInteger count=0;
+            if (h.expanded) for (FPCell *member in self.cells) if (member.group==h) count++;
+            h.frame=NSMakeRect(x,0,h.labelWidth+count*tabWidth+(h.expanded ? 12 : 0),38);
+            x+=h.labelWidth;
+        }
+        if (c.hidden) continue;
         NSRect frame=NSMakeRect(x,0,tabWidth,38);
         if (!NSEqualRects(c.frame,frame)) {
             c.frame=frame;
@@ -454,12 +659,14 @@ enum { FPFigma=4 };
         }
         c.closeButton.frame=NSMakeRect(tabWidth-24,9,20,20);
         x+=tabWidth;
+        if (h && x==NSMaxX(h.frame)-12) x+=12;
     }
     if (self.reveal) {
         FPCell *current=[self lookup:self.active];
         if (current) [current scrollRectToVisible:current.bounds];
         self.reveal=NO;
     }
+    for (FPGroupHeader *header in self.headers.allValues) [header checkEditorAnchor];
 }
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured {
     [self layoutSubtreeIfNeeded];

@@ -175,7 +175,7 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
                     .and_then(|s| s.parse::<usize>().ok())
                     .and_then(|n| n.checked_sub(1))
                 {
-                    let label = strip::order(app).get(i).cloned();
+                    let label = strip::numbered(app, i);
                     if let Some(t) = label.and_then(|id| Tab::get(app, &id)) {
                         strip::select(&t)?
                     }
@@ -263,6 +263,7 @@ fn background(
         set_frame(&host, f)?;
     }
     placeholders(&host, saved.tabs, 1, private)?;
+    strip::groups::restore(&host, saved.groups);
     strip::select_placeholder(&host)?;
     // Borrow both live windows synchronously on the main thread without making host key.
     unsafe {
@@ -312,12 +313,13 @@ fn choose<T>(items: Vec<T>, priority: impl Fn(&T) -> (bool, bool)) -> Vec<T> {
 fn capture_home<T>(tabs: &[T], frame: impl FnOnce(&T) -> Option<session::Frame>) -> Option<String> {
     // Strip order puts the focused host first, even when its chooser is selected.
     Some(session::encode(&[session::Window {
+        groups: Default::default(),
         frame: Some(frame(tabs.first()?)?),
         tabs: vec![(Url::parse(HOME).unwrap(), false)],
     }]))
 }
 
-fn capture(app: &AppHandle, private: bool) -> Option<String> {
+pub(crate) fn capture(app: &AppHandle, private: bool) -> Option<String> {
     let mut visible = Tab::all(app);
     visible.retain(|w| w.private() == private && !crate::preload::hidden(w));
     let mut tabs: Vec<_> = visible.iter().filter(|w| !w.new_file_page()).collect();
@@ -333,6 +335,7 @@ fn capture(app: &AppHandle, private: bool) -> Option<String> {
     let mut windows = Vec::new();
     for group in tabs.chunk_by(|a, b| a.window().label() == b.window().label()) {
         let mut saved = session::Window {
+            groups: Default::default(),
             frame: Some(frame(&group[0].window()).ok()?),
             tabs: vec![],
         };
@@ -340,6 +343,9 @@ fn capture(app: &AppHandle, private: bool) -> Option<String> {
             let url = w.url().ok()?;
             if url.as_str() == "about:blank" {
                 return None;
+            }
+            if let Some(s) = strip::groups::membership(w) {
+                saved.groups.insert(saved.tabs.len(), s);
             }
             saved.tabs.push((url, policy::pinned(app, w.label())));
         }
@@ -401,7 +407,7 @@ fn smoke_windows(app: &AppHandle) -> tauri::Result<()> {
             .collect::<Vec<_>>(),
         ["/design/B", "/design/A", "/design/D", "/design/C"]
     );
-    // Setup runs before the event loop can deliver Destroyed and Focused.
+    // Finish cleanup in this event turn, before Destroyed and Focused arrive.
     for (index, host) in saved.into_iter().enumerate() {
         host.destroy()?;
         strip::forget_host(app, host.label());
@@ -481,6 +487,7 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     assert_eq!(strip::order(app), [a.label(), b.label()]);
     assert!(!a.selected() && b.selected());
     eprintln!("Live tab detach and rejoin OK");
+    strip::groups::smoke(&a, &b)?;
     new_file(&b)?;
     let chooser = strip::active(app).unwrap();
     assert!(chooser.private() && chooser.new_file_page());

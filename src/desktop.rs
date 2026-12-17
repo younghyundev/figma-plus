@@ -1,5 +1,5 @@
 use crate::strip::{self, Caption};
-use crate::{open, picker, policy, tabs, AppHandle, Manager, Tab, HOME};
+use crate::{picker, policy, tabs, AppHandle, Manager, Tab, HOME};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     sync::OnceLock,
@@ -179,6 +179,9 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let host = w.window();
     let menu_tab =
         |label: &str| Tab::get(app, label).filter(|tab| strip::in_menu_window(host.label(), tab));
+    if let Some(group) = cmd.strip_prefix("group/") {
+        return strip::groups::command(w, group);
+    }
     if matches!(cmd, "copy-home" | "close-all" | "reload-home") {
         let home = Tab::get(app, &format!("home-{}", host.label()));
         if home
@@ -264,7 +267,7 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             .find(|item| item.id == label)
             .cloned();
         if let Some(item) = target {
-            open(app, item.url, false, false)?;
+            strip::groups::reopen(app, &item)?;
             state.lock().unwrap().closed.retain(|item| item.id != label);
         }
     } else if matches!(cmd, "files" | "home") {
@@ -329,7 +332,7 @@ pub fn overview(w: &Tab) -> tauri::Result<()> {
         .unwrap()
         .closed
         .iter()
-        .filter(|item| item.url.as_str() != HOME)
+        .filter(|item| item.rest.is_some() || item.url.as_str() != HOME)
         .map(|item| (item.title.clone(), format!("recent/{}", item.id)))
         .collect();
     group(raw, 2, recent);
