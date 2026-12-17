@@ -3,6 +3,7 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=CoreGraphics");
     println!("cargo:rerun-if-changed=src/export/webp.m");
     println!("cargo:rustc-link-lib=framework=Security");
+    println!("cargo:rerun-if-changed=src/unsaved.m");
     println!("cargo:rerun-if-changed=src/node_link.m");
     println!("cargo:rerun-if-changed=src/handler.m");
     println!("cargo:rerun-if-changed=src/native.m");
@@ -16,6 +17,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/controls.m");
     println!("cargo:rerun-if-changed=src/update.m");
     cc::Build::new()
+        .file("src/unsaved.m")
         .file("src/node_link.m")
         .file("src/controls.m")
         .file("src/update.m")

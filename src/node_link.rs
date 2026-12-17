@@ -1,10 +1,12 @@
-use crate::{allowed, session, strip, strip::Caption, PageLoadEvent, Tab, Url};
+use crate::{allowed, session, strip, strip::Caption, Tab, Url};
 use std::ffi::{c_char, c_void, CString};
 
 extern "C" {
-    fn fp_node_in_place(web: *mut c_void) -> i32;
-    fn fp_node_request(web: *mut c_void, script: *const c_char, in_place: i32);
-    fn fp_node_started(web: *mut c_void);
+    pub(crate) fn fp_node_special(
+        web: *mut c_void,
+        url: *const c_char,
+        script: *const c_char,
+    ) -> i32;
     fn fp_node_smoke(web: *mut c_void, expected: *const c_char) -> i32;
 }
 
@@ -27,15 +29,11 @@ fn relative(url: &Url) -> &str {
         .unwrap()
 }
 
-fn script(url: &Url, in_place: bool) -> String {
+pub(crate) fn script(url: &Url) -> String {
     let link = serde_json::to_string(relative(url)).unwrap();
-    if in_place {
-        format!(
-            r#"history.pushState(null, "", {link}); window.dispatchEvent(new PopStateEvent("popstate", {{state:null}}));"#
-        )
-    } else {
-        format!("location.assign({link});")
-    }
+    format!(
+        r#"history.pushState(null, "", {link}); window.dispatchEvent(new PopStateEvent("popstate", {{state:null}}));"#
+    )
 }
 
 pub fn select(tab: &Tab, target: &Url) -> tauri::Result<()> {
@@ -45,25 +43,11 @@ pub fn select(tab: &Tab, target: &Url) -> tauri::Result<()> {
         }
         return strip::select(tab);
     }
-    let live = tab.view().ok();
     strip::select(tab)?;
-    if let Some(view) = live {
-        if view.url().is_ok_and(|url| should_move(&url, target)) {
-            let target = target.clone();
-            view.with_webview(move |web| unsafe {
-                let in_place = fp_node_in_place(web.inner().cast()) != 0;
-                let js = CString::new(script(&target, in_place)).unwrap();
-                fp_node_request(web.inner().cast(), js.as_ptr(), in_place.into());
-            })?;
-        }
+    if tab.url().is_ok_and(|url| should_move(&url, target)) {
+        crate::unsaved::navigate(tab, Some(target.clone()));
     }
     Ok(())
-}
-
-pub fn page_load(view: &tauri::Webview, event: PageLoadEvent) {
-    if event == PageLoadEvent::Started {
-        let _ = view.with_webview(|web| unsafe { fp_node_started(web.inner().cast()) });
-    }
 }
 
 pub fn smoke(tab: &Tab, origin: &Tab) -> tauri::Result<()> {
@@ -87,8 +71,6 @@ pub fn smoke(tab: &Tab, origin: &Tab) -> tauri::Result<()> {
         assert!(tab.selected());
         assert_eq!(Tab::all(app).len(), count);
         assert_eq!(tab.view()?.label(), view.label());
-        // A previous load finishing must not consume the pending request.
-        page_load(&view, PageLoadEvent::Finished);
         // A pending request must never block another webview.
         origin.view()?.with_webview(|web| unsafe {
             assert_eq!(fp_node_smoke(web.inner().cast(), c"".as_ptr()), 1);
@@ -96,7 +78,7 @@ pub fn smoke(tab: &Tab, origin: &Tab) -> tauri::Result<()> {
         let expected = if query.is_empty() {
             String::new()
         } else {
-            format!("location.assign(\"/design/SleepFixture/Name{query}\");")
+            url.to_string()
         };
         view.with_webview(move |web| unsafe {
             let expected = CString::new(expected).unwrap();
@@ -119,6 +101,55 @@ pub fn smoke_sleeping(tab: &Tab) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" {
+        fn fp_node_check_cancel(scenario: i32) -> i32;
+    }
+
+    #[test]
+    fn stop_without_callback_releases_guard() {
+        assert_eq!(unsafe { fp_node_check_cancel(0) }, 1);
+    }
+
+    #[test]
+    fn denial_then_failure_is_unsaved() {
+        assert_eq!(unsafe { fp_node_check_cancel(1) }, 1);
+    }
+
+    #[test]
+    fn denial_releases_guard_immediately() {
+        assert_eq!(unsafe { fp_node_check_cancel(2) }, 1);
+    }
+
+    #[test]
+    fn window_destroy_releases_guard() {
+        assert_eq!(unsafe { fp_node_check_cancel(3) }, 1);
+    }
+
+    #[test]
+    fn blank_after_denial() {
+        assert_eq!(unsafe { fp_node_check_cancel(4) }, 1);
+    }
+
+    #[test]
+    fn approved_reload_ignores_initial_timer_and_continues_after_timeout() {
+        assert_eq!(unsafe { fp_node_check_cancel(5) }, 1);
+    }
+
+    #[test]
+    fn reload_without_prompt_continues_after_timeout() {
+        assert_eq!(unsafe { fp_node_check_cancel(7) }, 1);
+    }
+
+    #[test]
+    fn node_link_continues_after_timeout() {
+        assert_eq!(unsafe { fp_node_check_cancel(8) }, 1);
+    }
+
+    #[test]
+    fn blank_after_timeout_cleanup() {
+        assert_eq!(unsafe { fp_node_check_cancel(6) }, 1);
+    }
 
     #[test]
     fn request_lifetime() {
@@ -180,11 +211,7 @@ mod tests {
     fn scripts_keep_the_current_origin() {
         for host in ["figma.com", "www.figma.com"] {
             let url = Url::parse(&format!("https://{host}/design/A?node-id=1-2#part")).unwrap();
-            assert_eq!(
-                script(&url, false),
-                r#"location.assign("/design/A?node-id=1-2#part");"#
-            );
-            assert!(script(&url, true)
+            assert!(script(&url)
                 .starts_with(r#"history.pushState(null, "", "/design/A?node-id=1-2#part");"#));
         }
     }
@@ -192,18 +219,9 @@ mod tests {
     #[test]
     fn link_is_one_javascript_string() {
         let url = Url::parse(r#"https://figma.com/design/A?node-id=1-2#\");alert(1)//"#).unwrap();
-        let js = script(&url, false);
-        let literal = js
-            .strip_prefix("location.assign(")
-            .unwrap()
-            .strip_suffix(");")
-            .unwrap();
-        assert_eq!(
-            serde_json::from_str::<String>(literal).unwrap(),
-            relative(&url)
-        );
-        let experiment = script(&url, true);
-        assert!(experiment.contains(literal) && experiment.contains("popstate"));
+        let literal = serde_json::to_string(relative(&url)).unwrap();
+        let experiment = script(&url);
+        assert!(experiment.contains(&literal) && experiment.contains("popstate"));
         assert!(!experiment.contains("location.assign"));
     }
 }

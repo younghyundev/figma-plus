@@ -22,6 +22,7 @@ mod policy;
 mod preload;
 mod session;
 mod tabs;
+mod unsaved;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager};
 mod strip;
@@ -143,7 +144,6 @@ fn create_view(
             tauri::webview::NewWindowResponse::Deny
         })
         .on_page_load(move |window, payload| {
-            node_link::page_load(&window, payload.event());
             if probe && payload.event() == PageLoadEvent::Finished && allowed(payload.url()) {
                 eprintln!("Figma page loaded");
                 if window.eval(include_str!("probe.js")).is_err() {
@@ -263,7 +263,7 @@ fn main() {
                     let Ok((home_window, background)) = started.recv() else { return };
                     let (check, result) = std::sync::mpsc::channel();
                     let mut smoke_test = desktop::CrashSmoke::default();
-                    for step in -4i32..16 {
+                    for step in -4i32..24 {
                         let (done, next) = std::sync::mpsc::channel();
                         let check = check.clone();
                         std::thread::sleep(std::time::Duration::from_secs(3));
@@ -286,10 +286,18 @@ fn main() {
                                     return;
                                 }
                                 let step = step as usize;
+                                if step >= 18 {
+                                    unsaved::smoke::step(&app,step,move ||done.send(smoke_test).unwrap());
+                                    return;
+                                }
                                 if step > 4 {
                                     if step <= 7 { preload::smoke(&app,step).unwrap(); }
-                                    if step <= 12 { smoke_test.step(&app, step).unwrap(); }
-                                    if step >= 12 { controls::smoke(&app, step,&smoke_test.host); }
+                                    if step <= 14 { smoke_test.step(&app, step).unwrap(); }
+                                    if (14..=17).contains(&step) {
+                                        let host = smoke_test.host.clone();
+                                        controls::smoke(&app,step,&host,move ||done.send(smoke_test).unwrap());
+                                        return;
+                                    }
                                     done.send(smoke_test).unwrap();
                                     return;
                                 }
@@ -310,7 +318,8 @@ fn main() {
                                         .unwrap();
                                     strip::close(&waiting).unwrap();
                                     node_link::smoke(&inactive, &visible).unwrap();
-                                    tabs::smoke_sleep(&app, &inactive, &visible).unwrap();
+                                    unsaved::smoke::smoke_sleep(&app, &inactive, &visible,move ||done.send(smoke_test).unwrap()).unwrap();
+                                    return;
                                 } else if step == 2 {
                                     assert_eq!(app.webviews().len(), 1);
                                     assert!(inactive.sleeping());
@@ -490,10 +499,16 @@ fn main() {
             match event {
                 tauri::RunEvent::Ready => {
                     ready = true;
-                    desktop::install_service();
+                    unsaved::install();
+                desktop::install_service();
                 }
                 tauri::RunEvent::Opened { urls } => incoming.extend(urls),
-                tauri::RunEvent::ExitRequested { .. } => tabs::snapshot(app),
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    if !unsaved::approved() && !app.windows().is_empty() {
+                        api.prevent_exit();
+                        unsaved::quit(app,false);
+                    }
+                },
                 _ => return,
             }
             if ready {

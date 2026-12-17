@@ -64,6 +64,10 @@ At startup only the first page in the first window loads immediately. Other wind
 
 Search matches visible titles in the current session. Restored placeholders have numbered names until loaded. Tab markers identify Design (◆), FigJam (✳), Slides (▤), presentation (▶) and pending sleep (◷).
 
+If Figma asks you to stay on the page because of unsaved changes, figma-plus asks before closing a tab or window, quitting or reloading a single tab. If you cancel a window close, tabs that already passed the check may be asleep. Select one to reopen it.
+
+figma-plus checks again just before putting a tab to sleep and keeps it open if Figma asks you to stay or the check fails. The app cannot read Figma’s save status directly. If Figma or WebKit skips the warning, unsynced edits can still be lost.
+
 ## Memory and sleep
 
 **Tabs → Toggle Menu Bar RAM** shows the measured WebContent total in the macOS menu bar. This setting persists. The sum includes shared processes once and excludes unavailable readings.

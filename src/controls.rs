@@ -197,9 +197,14 @@ fn controls_failure(code: i32) -> String {
     reason.to_owned()
 }
 
-pub fn smoke(app: &crate::AppHandle, step: usize, host: &str) {
+pub fn smoke(
+    app: &crate::AppHandle,
+    step: usize,
+    host: &str,
+    done: impl FnOnce() + Send + 'static,
+) {
     let active = strip::active_in(app, host).unwrap();
-    if step == 12 {
+    if step == 14 {
         let sleeper = Tab::new(
             &active.window(),
             Url::parse(crate::HOME).unwrap(),
@@ -208,36 +213,41 @@ pub fn smoke(app: &crate::AppHandle, step: usize, host: &str) {
         );
         strip::register(&sleeper, true).unwrap();
         sleeper.wake(false).unwrap().hide().unwrap();
-        return;
+        return done();
     }
     let last = strip::order(app, host).pop().unwrap();
     let sleeper = Tab::get(app, &last).unwrap();
-    if step == 13 {
+    if step == 15 {
         // Signed-out fixtures can redirect away from Files.
         sleeper
             .view()
             .unwrap()
             .eval("history.replaceState(null,'','/design/ReloadSleepFixture/Name')")
             .unwrap();
-        return;
+        return done();
     }
-    if step == 14 {
-        assert!(sleeper.sleep(&sleeper.url().unwrap()).unwrap());
-        assert!(Tab::all(app).iter().filter(|t| t.view().is_ok()).count() > 2);
-        crate::preload::smoke_park(&active);
-        active
-            .view()
-            .unwrap()
-            .with_webview(|web| unsafe {
-                let code = fp_smoke_controls(web.inner().cast());
-                assert_eq!(code, 0, "Controls #{code}: {}", controls_failure(code));
-            })
-            .unwrap();
-        assert!(crate::preload::parked(app).is_none());
+    if step == 16 {
+        let app = app.clone();
+        sleeper.sleep(&sleeper.url().unwrap(), move |ok| {
+            assert!(ok);
+            assert!(Tab::all(&app).iter().filter(|t| t.view().is_ok()).count() > 2);
+            crate::preload::smoke_park(&active);
+            active
+                .view()
+                .unwrap()
+                .with_webview(|web| unsafe {
+                    let code = fp_smoke_controls(web.inner().cast());
+                    assert_eq!(code, 0, "Controls #{code}: {}", controls_failure(code));
+                })
+                .unwrap();
+            assert!(crate::preload::parked(&app).is_none());
+            done();
+        });
     } else {
         assert!(sleeper.sleeping() && sleeper.view().is_err());
         assert_eq!(unsafe { fp_smoke_reload() }, 1);
         eprintln!("Scale, update controls and limited reload OK");
+        done();
     }
 }
 

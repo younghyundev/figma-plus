@@ -287,16 +287,8 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
         }
         if op == "delete" {
             let (a, b) = g.bounds(key).unwrap();
-            let mut urls = Vec::new();
-            for label in &g.order[a..=b] {
-                if let Some(tab) = Tab::get(app, label) {
-                    if let Some(item) = policy::closed_item(&tab) {
-                        urls.push(item.url);
-                    }
-                    super::close_inner(&tab, false)?;
-                }
-            }
-            policy::history::record(app, s, urls);
+            crate::unsaved::close_tabs(host, g.order[a..=b].to_vec(), Some(s.clone()));
+            return Ok(());
         } else if op == "move" {
             let pins = app.state::<policy::State>().lock().unwrap().pinned.clone();
             edit(&host, |g| g.move_group(key, arg, &pins));
@@ -332,6 +324,18 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
     sync(&host, &focus);
     tabs::snapshot(app);
     Ok(())
+}
+
+pub fn finish_delete(host: &tauri::Window, set: &TabGroup, urls: Vec<crate::Url>) {
+    if group(host.app_handle(), host.label())
+        .info(&set.id)
+        .is_some()
+    {
+        edit(host, |g| g.dissolve(&set.id));
+        sync(host, "");
+    }
+    policy::history::record(host.app_handle(), set, urls);
+    tabs::snapshot(host.app_handle());
 }
 
 pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Result<()> {

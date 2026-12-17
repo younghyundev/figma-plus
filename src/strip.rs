@@ -144,24 +144,10 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
                 desktop::defer_wake(&tab);
             }
         }
-        WindowEvent::CloseRequested { .. } => {
-            if app.windows().len() > 1 {
-                for key in group(&app, &id).order {
-                    if let Some(w) = Tab::get(&app, &key) {
-                        policy::forget(
-                            &app,
-                            &key,
-                            if is_home(&key) {
-                                None
-                            } else {
-                                policy::closed_item(&w)
-                            },
-                        );
-                    }
-                }
-                policy::history::save_closed(&app);
-            } else {
-                tabs::snapshot(&app);
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            if let Some(host) = app.get_window(&id) {
+                crate::unsaved::close_window(host);
             }
         }
         WindowEvent::Destroyed => {
@@ -173,6 +159,26 @@ fn create_host(app: &AppHandle, id: &str) -> tauri::Result<tauri::Window> {
         _ => (),
     });
     Ok(host)
+}
+pub fn remember_window(app: &AppHandle, id: &str) {
+    if app.windows().len() > 1 {
+        for key in group(app, id).order {
+            if let Some(w) = Tab::get(app, &key) {
+                policy::forget(
+                    app,
+                    &key,
+                    if is_home(&key) {
+                        None
+                    } else {
+                        policy::closed_item(&w)
+                    },
+                );
+            }
+        }
+        policy::history::save_closed(app);
+    } else {
+        tabs::snapshot(app);
+    }
 }
 pub(crate) fn forget_host(app: &AppHandle, id: &str) {
     let state = app.state::<State>();
@@ -254,6 +260,13 @@ impl Model {
     }
 }
 
+pub fn restore(w: &Tab) -> tauri::Result<()> {
+    let view = w.wake_for_reload()?;
+    fit(w)?;
+    desktop::refresh_rate(&view, true);
+    view.show()
+}
+
 pub fn select(w: &Tab) -> tauri::Result<()> {
     let app = w.app_handle();
     let host = w.window();
@@ -307,9 +320,23 @@ pub fn cycle_from(w: &Tab, by: isize) -> tauri::Result<()> {
     Ok(())
 }
 pub fn close(w: &Tab) -> tauri::Result<()> {
-    close_inner(w, true)
+    if is_home(w.label()) {
+        return close_inner(w, true);
+    }
+    crate::unsaved::close_tabs(w.window(), vec![w.label().to_owned()], None);
+    Ok(())
 }
-fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
+fn last_tab(order: &[String], id: &str) -> bool {
+    matches!(order,[last] if last==id)
+}
+
+#[test]
+fn stale_close_keeps_other_last_tab() {
+    assert!(!last_tab(&["other".into()], "closed"));
+    assert!(last_tab(&["other".into()], "other"));
+}
+
+pub(crate) fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
     let app = w.app_handle();
     let state = app.state::<State>();
     let host = w.window();
@@ -325,8 +352,13 @@ fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
         }
         return Ok(());
     }
-    if group.order.len() == 1 {
-        return w.window().close();
+    if last_tab(&group.order, w.label()) {
+        // The tab decision already covers this last document.
+        remember_window(app, host.label());
+        if let Ok(view) = w.view() {
+            crate::unsaved::closed(&view);
+        }
+        return host.destroy();
     }
     if w.selected() {
         if let Some(next) = group
@@ -344,7 +376,9 @@ fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
         None
     };
     if !w.sleeping() && !w.crashed() {
-        w.view()?.close()?;
+        let view = w.view()?;
+        crate::unsaved::closed(&view);
+        view.close()?;
     }
     Tab::forget(app, w.label());
     policy::forget(app, w.label(), closed);
@@ -433,13 +467,12 @@ pub fn close_others(keep: &Tab) -> tauri::Result<()> {
     // Select once so closing the active tab never wakes an intermediate tab.
     select(keep)?;
     let app = keep.app_handle();
-    for id in group(app, keep.window().label()).order {
-        if should_close(&id, keep.label(), policy::pinned(app, &id)) {
-            if let Some(tab) = Tab::get(app, &id) {
-                close(&tab)?;
-            }
-        }
-    }
+    let ids = group(app, keep.window().label())
+        .order
+        .into_iter()
+        .filter(|id| should_close(id, keep.label(), policy::pinned(app, id)))
+        .collect();
+    crate::unsaved::close_tabs(keep.window(), ids, None);
     Ok(())
 }
 

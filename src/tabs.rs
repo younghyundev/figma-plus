@@ -413,7 +413,7 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
         chooser.label()
     );
     assert_eq!(app.webviews().len(), 3);
-    strip::close(&chooser)?;
+    strip::close_inner(&chooser, true)?;
     eprintln!("New file button and shortcut reuse the same private chooser OK");
     strip::select(&a)?;
     assert!(crate::picker::background(&a, true));
@@ -443,42 +443,6 @@ pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
     .unwrap();
     assert_eq!(duplicate.label(), sleeping.label());
     eprintln!("Native tab group, duplicate lookup, pin and deferred restore OK");
-    Ok(())
-}
-
-pub fn smoke_sleep(app: &AppHandle, tab: &Tab, visible: &Tab) -> tauri::Result<()> {
-    let url = tab.url()?;
-    assert_eq!(url.path(), "/design/SleepFixture/Name");
-    let order = strip::order(app, tab.window().label());
-    let view = tab.view()?.label().to_owned();
-    assert!(!visible.sleep(&visible.url()?)?);
-    policy::pin(tab, true);
-    assert!(!tab.sleep(&url)?);
-    policy::pin(tab, false);
-    assert!(!tab.sleep(&Url::parse(HOME).unwrap())?);
-    let name = tab.title()?;
-    let old_pid = crate::memory::renderer(tab);
-    policy::review::smoke(app, tab);
-    if let Some(pid) = old_pid {
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            eprintln!(
-                "Previous renderer still measurable after deep sleep: {}",
-                crate::memory::usage(pid).is_some()
-            );
-        });
-    }
-    assert_eq!(order, strip::order(app, tab.window().label()));
-    assert_eq!(name, tab.title()?);
-    assert_eq!(tab.url()?, url);
-    assert_eq!(
-        crate::picker::existing(app, &url).unwrap().label(),
-        tab.label()
-    );
-    assert!(app.get_webview(&view).is_none());
-    assert!(tab.view().is_err());
-    assert_eq!(app.webviews().len(), 1);
-    eprintln!("Deep sleep released the view, preserving the link, order and title");
     Ok(())
 }
 
