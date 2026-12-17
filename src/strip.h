@@ -1,8 +1,17 @@
 #import <AppKit/AppKit.h>
 
+@class FPStrip;
+@interface FPStripButton : NSButton
+@property(weak) FPStrip *strip;
+@end
+
+@class FPGroupHeader;
 @interface FPStrip : NSView
 @property(strong) NSButton *updateButton;
 @property(assign) int (*flags)(const char *);
+- (void)clearSelection;
+- (BOOL)hoveringGroup:(FPGroupHeader *)header;
+- (void)dragHeader:(FPGroupHeader *)header event:(NSEvent *)event grab:(CGFloat)grab finish:(BOOL)finish;
 - (void)applyGroups:(NSString *)data edit:(NSString *)focus;
 - (BOOL)checkMenus;
 - (int)checkGroup:(const char **)lastClose;
@@ -19,7 +28,7 @@ void fp_register_strip(FPStrip *strip);
 @property(weak) FPStrip *strip;
 @property(copy) NSString *groupID,*name,*firstKey;
 @property NSInteger color;
-@property BOOL expanded;
+@property BOOL expanded,dragging,activeGroup;
 - (CGFloat)labelWidth;
 - (void)editGroup;
 - (void)selectionChanged;

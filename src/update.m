@@ -123,7 +123,8 @@ static FPAlert *dialog(NSInteger dismiss, NSString *title, NSString *body, NSStr
 void fp_register_strip(FPStrip *strip) {
     if (!strips) strips=[NSHashTable weakObjectsHashTable];
     [strips addObject:strip];
-    NSButton *button=[NSButton buttonWithTitle:text(@"Update",@"업데이트") target:FPUpdates.class action:@selector(show:)];
+    FPStripButton *button=[FPStripButton buttonWithTitle:text(@"Update",@"업데이트") target:FPUpdates.class action:@selector(show:)];
+    button.strip=strip;
     button.toolTip=text(@"Update available",@"업데이트 이용 가능");
     button.hidden=!available;
     strip.updateButton=button;

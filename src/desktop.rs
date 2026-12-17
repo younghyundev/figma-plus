@@ -267,7 +267,7 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             .find(|item| item.id == label)
             .cloned();
         if let Some(item) = target {
-            strip::groups::reopen(app, &item)?;
+            strip::groups::reopen(app, &item, &strip::focused(app))?;
             state.lock().unwrap().closed.retain(|item| item.id != label);
         }
     } else if matches!(cmd, "files" | "home") {
@@ -421,13 +421,14 @@ pub fn forward_to_figma(url: &crate::Url) -> bool {
 
 #[derive(Default)]
 pub struct CrashSmoke {
+    pub host: String,
     fixture: Option<String>,
     before: Option<(Vec<String>, String, crate::Url)>,
 }
 
 impl CrashSmoke {
     pub fn step(&mut self, app: &AppHandle, step: usize) -> tauri::Result<()> {
-        let tab = strip::active(app).unwrap();
+        let tab = strip::active_in(app, if step == 12 { &self.host } else { "workspace" }).unwrap();
         assert!(tab.private());
         match step {
             7 => {
@@ -491,6 +492,7 @@ impl CrashSmoke {
             11 => {
                 let home = strip::new_window(app, true)?;
                 let host = home.window();
+                self.host = host.label().to_owned();
                 assert!(home.private() && home.selected() && strip::is_home(home.label()));
                 assert!(host.is_visible()? && host.label() != tab.window().label());
                 let add = || {
@@ -502,15 +504,15 @@ impl CrashSmoke {
                 let other = add()?;
                 action(&other, &format!("others/{}", keep.label()))?;
                 assert!(keep.selected() && Tab::get(app, other.label()).is_none());
-                assert_eq!(strip::order(app), [pin.label(), keep.label()]);
+                assert_eq!(strip::order(app, &self.host), [pin.label(), keep.label()]);
                 assert!(Tab::get(app, home.label()).is_some());
             }
             12 => {
                 assert_ne!(unsafe { fp_check_menus(tab.window().ns_window()?) }, 0);
                 action(&tab, "close-all")?;
-                let home = strip::active(app).unwrap();
+                let home = strip::active_in(app, &self.host).unwrap();
                 assert!(home.private() && strip::is_home(home.label()) && home.selected());
-                let remaining = strip::order(app);
+                let remaining = strip::order(app, &self.host);
                 assert_eq!(remaining.len(), 1);
                 assert!(policy::pinned(app, &remaining[0]));
                 assert!(Tab::get(app, tab.label()).is_none());

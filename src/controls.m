@@ -316,6 +316,7 @@ int fp_smoke_controls(void *raw) {
     if (scaleIndex(@"x")!=NSNotFound) return 52;
     BOOL active=NSApp.active;
     if (active) {
+        [web.window makeKeyAndOrderFront:nil];
         if (![web.window makeFirstResponder:web]) return 53;
         if (NSApp.keyWindow!=web.window) return 54;
     } else {

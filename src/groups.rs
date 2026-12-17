@@ -2,6 +2,10 @@
 use super::*;
 #[path = "group_drag.rs"]
 mod drag;
+#[path = "group_move.rs"]
+mod movement;
+#[path = "selection.rs"]
+mod selection;
 use std::ffi::{c_char, c_void, CString};
 
 pub const COLORS: [&str; 8] = [
@@ -41,6 +45,7 @@ impl TabGroup {
 }
 impl Group {
     fn arrange_pins(&mut self, pinned: &std::collections::HashSet<String>) {
+        self.selection.retain(|k| !pinned.contains(k));
         self.members.retain(|k, _| !pinned.contains(k));
         self.prune();
         self.order
@@ -57,6 +62,7 @@ impl Group {
             .retain(|s| self.members.values().any(|v| v == &s.id));
     }
     pub(super) fn forget_member(&mut self, key: &str) {
+        self.selection.remove(key);
         self.members.remove(key);
         self.prune();
     }
@@ -151,6 +157,7 @@ pub fn sync(host: &tauri::Window, focus: &str) {
 }
 fn render(host: &tauri::Window, focus: &str, g: &Group) {
     let Ok(raw) = host.ns_window() else { return };
+    // Flags: bit 0 expands the group, bit 1 marks a selected member.
     // Labels and ids are generated ASCII. The name is the final field.
     let mut data = String::new();
     for key in g.order.iter().filter(|k| !is_home(k)) {
@@ -160,7 +167,7 @@ fn render(host: &tauri::Window, focus: &str, g: &Group) {
                 " {} {} {} {}",
                 s.id,
                 s.color,
-                u8::from(s.expanded),
+                u8::from(s.expanded) + 2 * u8::from(g.selection.contains(key)),
                 s.name.replace(['\n', '\r', '\0'], " ")
             ));
         }
@@ -171,13 +178,18 @@ fn render(host: &tauri::Window, focus: &str, g: &Group) {
     unsafe { fp_groups(raw, data.as_ptr(), focus.as_ptr()) }
 }
 pub fn pins(host: &tauri::Window) {
-    if group(host.app_handle(), host.label()).sets.is_empty() {
+    let current = group(host.app_handle(), host.label());
+    if current.sets.is_empty() && current.selection.is_empty() {
         return;
     }
     let state = host.state::<policy::State>();
     let pinned = state.lock().unwrap().pinned.clone();
     edit(host, |g| {
-        g.arrange_pins(&pinned);
+        if g.sets.is_empty() {
+            g.selection.retain(|k| !pinned.contains(k));
+        } else {
+            g.arrange_pins(&pinned);
+        }
     });
     sync(host, "");
 }
@@ -230,6 +242,17 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let arg = parts.next().unwrap_or_default();
     let mut g = group(app, host.label());
     let mut focus = String::new();
+    if matches!(op, "shift" | "clear" | "context") {
+        let pins = app.state::<policy::State>().lock().unwrap().pinned.clone();
+        edit(&host, |g| g.click(op, key, &pins));
+        if !g.sets.is_empty() {
+            sync(&host, "");
+        }
+        return Ok(());
+    }
+    if op == "transfer" {
+        return movement::transfer_group(w, key, (!arg.is_empty()).then_some(arg));
+    }
     if matches!(op, "new" | "add" | "remove" | "drop" | "preview") {
         if is_home(key) || !Tab::get(app, key).is_some_and(|t| in_menu_window(host.label(), &t)) {
             return Ok(());
@@ -247,9 +270,11 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
             match op {
                 "new" => {
                     let ko = desktop::korean();
-                    focus = edit(&host, |g| g.new_set(key, ko));
+                    focus = edit(&host, |g| g.group_selection(key, None, ko));
                 }
-                "add" => edit(&host, |g| g.append(key, arg)),
+                "add" => {
+                    edit(&host, |g| g.group_selection(key, Some(arg), false));
+                }
                 "remove" => edit(&host, |g| g.leave(key)),
                 _ => (),
             }
@@ -272,6 +297,9 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
                 }
             }
             policy::history::record(app, s, urls);
+        } else if op == "move" {
+            let pins = app.state::<policy::State>().lock().unwrap().pinned.clone();
+            edit(&host, |g| g.move_group(key, arg, &pins));
         } else if op == "ungroup" {
             edit(&host, |g| g.dissolve(key));
         } else {
@@ -306,7 +334,7 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn reopen(app: &AppHandle, item: &policy::Closed) -> tauri::Result<()> {
+pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Result<()> {
     let Some(rest) = &item.rest else {
         let owner = item.group.as_ref().and_then(|set| {
             let state = app.state::<State>();
@@ -328,12 +356,10 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed) -> tauri::Result<()> {
                 return Ok(());
             }
         }
-        crate::open(app, item.url.clone(), false, false)?;
+        crate::open_in(app, host, item.url.clone(), false, false)?;
         return Ok(());
     };
-    let host = app
-        .get_window(&focused(app))
-        .ok_or(tauri::Error::WindowNotFound)?;
+    let host = app.get_window(host).ok_or(tauri::Error::WindowNotFound)?;
     let set = item
         .group
         .clone()
@@ -412,6 +438,7 @@ pub fn smoke(a: &Tab, b: &Tab) -> tauri::Result<()> {
         39 => "Enter did not preserve exact name",
         40 => "blur did not commit name",
         41 => "selection did not commit and close editor",
+        43 => "accessibility show menu did not open editor",
         42 => "other key window did not commit and close editor",
         _ => "unknown check",
     };
@@ -463,7 +490,7 @@ pub fn smoke(a: &Tab, b: &Tab) -> tauri::Result<()> {
     assert!(!s.expanded);
     run(format!("delete/{id}"));
     assert_eq!(app.state::<policy::State>().lock().unwrap().closed.len(), 1);
-    tabs::action(app, "reopen")?;
+    tabs::action_in(app, "reopen", host.label())?;
     assert_eq!(tabs::capture(app, false).unwrap(), before);
     let first = crate::picker::existing(
         app,
@@ -480,9 +507,9 @@ pub fn smoke(a: &Tab, b: &Tab) -> tauri::Result<()> {
     );
     register(&open, true)?;
     open.set_title("Existing")?;
-    tabs::action(app, "reopen")?;
+    tabs::action_in(app, "reopen", host.label())?;
     assert!(membership(&open).is_none());
-    assert_eq!(order(app).len(), 4);
+    assert_eq!(order(app, host.label()).len(), 4);
     let blank = Tab::new(
         &host,
         crate::Url::parse("about:blank").unwrap(),
@@ -502,7 +529,8 @@ pub fn smoke(a: &Tab, b: &Tab) -> tauri::Result<()> {
     for t in Tab::all(app).into_iter().filter(|t| !t.private()) {
         close_inner(&t, false)?;
     }
-    assert_eq!(order(app), [a.label(), b.label()]);
+    assert_eq!(order(app, host.label()), [a.label(), b.label()]);
+    movement::smoke(a, b)?;
     eprintln!("Tab groups OK");
     Ok(())
 }

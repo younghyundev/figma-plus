@@ -1,5 +1,42 @@
-// clang -fobjc-arc -framework AppKit tools/test_strip.m -o /tmp/test_strip
+// clang -fobjc-arc -framework AppKit tools/test_strip.m src/groups.m -o /tmp/test_strip
 #import "../src/strip.m"
+
+void fp_register_strip(FPStrip *strip) { (void)strip; }
+void fp_activate(void) {}
+
+// Keep the real responder chain without opening an interactive menu.
+@interface TestStrip : FPStrip
+@end
+@implementation TestStrip
+- (NSMenu *)menuForTab:(FPCell *)tab { return [NSMenu new]; }
+@end
+
+static void checkCloseButton(FPStrip *strip) {
+    NSMutableArray *commands=[NSMutableArray array];
+    strip.invoke=^(NSString *command){ [commands addObject:command]; };
+    for (FPCell *tab in [strip.cells subarrayWithRange:NSMakeRange(0,2)]) {
+        NSButton *close=tab.closeButton;
+        NSPoint point=[close convertPoint:NSMakePoint(10,10) toView:nil];
+        NSEvent *(^mouse)(NSEventType)=^NSEvent *(NSEventType type){
+            return [NSEvent mouseEventWithType:type location:point modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:strip.window.windowNumber
+                context:nil eventNumber:1 clickCount:1 pressure:1];
+        };
+        NSEvent *right=mouse(NSEventTypeRightMouseDown);
+        [tab mouseEntered:right];
+        NSView *hit=[strip.window.contentView hitTest:point];
+        NSCAssert(hit==close, @"Missed close button for %@",tab.key);
+        [hit rightMouseDown:right];
+        NSCAssert([commands isEqual:@[[@"group/context/" stringByAppendingString:tab.key]]],
+                  @"Unexpected context commands: %@",commands);
+        [commands removeAllObjects];
+        [NSApp postEvent:mouse(NSEventTypeLeftMouseUp) atStart:YES];
+        [hit mouseDown:mouse(NSEventTypeLeftMouseDown)];
+        NSCAssert([commands isEqual:@[close.identifier]], @"Unexpected close commands: %@",commands);
+        [commands removeAllObjects];
+        [tab mouseExited:right];
+    }
+}
 
 // Inspect the title region only, excluding icon, separator and RAM.
 static void checkTitles(FPStrip *strip, NSArray<NSString *> *names) {
@@ -35,17 +72,18 @@ int main(void) {
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
         window.titlebarAppearsTransparent=YES;
         window.titleVisibility=NSWindowTitleHidden;
-        FPStrip *strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,82,960,38)];
+        FPStrip *strip=[[TestStrip alloc] initWithFrame:NSMakeRect(0,82,960,38)];
         window.contentView.wantsLayer=YES;
         [window.contentView addSubview:strip];
         [window orderBack:nil];
         [window.contentView layoutSubtreeIfNeeded];
         NSArray *names=@[@"한국어 제목 – Figma",@"Design System – Figma",@"📱 모바일 디자인",
                          @"★ 프로젝트 작업중",@"탭 테스트",@"Document",@"Slides"];
-        strip.invoke=^(NSString *command){ (void)command; };
         for (NSUInteger i=0;i<names.count;i++)
             [strip update:@(i).stringValue title:names[i] icon:@"◆" ram:@"334 MiB" active:i==0];
         checkTitles(strip,names);
+        checkCloseButton(strip);
+        strip.invoke=^(NSString *command){ (void)command; };
         NSEvent *(^mouse)(NSEventType,CGFloat)=^NSEvent *(NSEventType type,CGFloat x){
             return [NSEvent mouseEventWithType:type location:[strip convertPoint:NSMakePoint(x,19) toView:nil] modifierFlags:0
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber

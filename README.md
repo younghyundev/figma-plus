@@ -47,7 +47,11 @@ Choose **Help → Troubleshooting → Reload All Tabs** after Figma finishes syn
 | Control Tab or Control Shift Tab | Move forward or backward |
 | ⌘⇧O | Open a copied Figma HTTPS link in a new tab |
 
-Right-click an unpinned tab and choose **Add to Tab Group → New Tab Group** or pick an existing group. Click the group name to collapse or expand it. Right-click the name to rename the group, change its color or choose **Ungroup** to keep the tabs open. **Delete group** closes the tabs together. Press ⌘⇧T or select the group in Home to reopen it.
+Right-click an unpinned tab and choose **Add to Tab Group → New Tab Group** or pick an existing group. To group several tabs, click the first tab, then Shift-click each additional unpinned tab. Shift-click a selected tab to deselect it. Right-click any selected tab and choose a new or existing group. Click a tab without Shift or click an empty part of the tab bar to clear the selection.
+
+Click the group name to collapse or expand it. Right-click the name to rename the group, change its color or choose **Ungroup** to keep the tabs open. **Delete group** closes the tabs together. Press ⌘⇧T or select the group in Home to reopen it.
+
+Drag the group name along the tab bar to move all its tabs together, even when the group is collapsed. Drag it out of the bar to open the group in a new window, or drop it on another window’s tab bar to append it there.
 
 Each native tab shows its WebContent RAM footprint in MiB on the right, refreshed every five seconds. A dash means no measurement is available. Tabs sharing one process show the same footprint. Use ⌘⇧M for the deduplicated total.
 The Tabs menu exposes the shortcuts. Back and Forward remain in the menu without shortcuts. New Window is also available from the Dock menu. When opening a copied link, reopening a closed tab or handling a new window request, the app first looks for the same file ID and editor type. It focuses the existing tab without changing its selection, even when the new link points to a different node. Design and older file links match. Prototypes stay separate. Navigation inside the same Figma web page is unchanged. Links clicked outside the app still use the system defaults.

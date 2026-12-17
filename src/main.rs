@@ -28,13 +28,21 @@ mod tab;
 use tab::Tab;
 
 fn open(app: &AppHandle, url: Url, probe: bool, private: bool) -> tauri::Result<Tab> {
+    open_in(app, &strip::focused(app), url, probe, private)
+}
+
+fn open_in(
+    app: &AppHandle,
+    host: &str,
+    url: Url,
+    probe: bool,
+    private: bool,
+) -> tauri::Result<Tab> {
     if let Some(existing) = picker::existing(app, &url) {
         strip::select(&existing)?;
         return Ok(existing);
     }
-    let host = app
-        .get_window(&strip::focused(app))
-        .ok_or(tauri::Error::WindowNotFound)?;
+    let host = app.get_window(host).ok_or(tauri::Error::WindowNotFound)?;
     build_tab(&host, url, probe, private, false)
 }
 
@@ -275,7 +283,7 @@ fn main() {
                                 if step > 4 {
                                     if step <= 7 { preload::smoke(&app,step).unwrap(); }
                                     if step <= 12 { smoke_test.step(&app, step).unwrap(); }
-                                    if step >= 12 { controls::smoke(&app, step); }
+                                    if step >= 12 { controls::smoke(&app, step,&smoke_test.host); }
                                     done.send(smoke_test).unwrap();
                                     return;
                                 }
@@ -299,12 +307,12 @@ fn main() {
                                 } else if step == 2 {
                                     assert_eq!(app.webviews().len(), 1);
                                     assert!(inactive.sleeping());
-                                    let before = strip::order(&app);
-                                    tabs::action(&app, "tab-2").unwrap();
+                                    let before = strip::order(&app,"workspace");
+                                    tabs::action_in(&app, "tab-2","workspace").unwrap();
                                     assert!(strip::Caption::selected(&inactive));
                                     desktop::check_rate(&inactive,true,false);
                                     desktop::check_rate(&visible,false,false);
-                                    assert_eq!(before, strip::order(&app));
+                                    assert_eq!(before, strip::order(&app,"workspace"));
                                     assert_eq!(app.webviews().len(), 2);
                                     strip::select(&visible).unwrap();
                                     eprintln!("Deep sleep and keyboard wake OK");
@@ -318,7 +326,7 @@ fn main() {
                                     let host = visible.window();
                                     let home = show_home(&host, true).unwrap();
                                     assert!(strip::is_home(home.label()));
-                                    assert_eq!(strip::order(&app).len(), 2);
+                                    assert_eq!(strip::order(&app,"workspace").len(), 2);
                                     assert!(strip::Caption::selected(&home));
                                     strip::close(&home).unwrap();
                                     assert!(strip::Caption::selected(&visible));
@@ -327,7 +335,7 @@ fn main() {
                                     assert_eq!(app.webviews().len(), 3);
                                     eprintln!("Fixed Home, document return and Home reuse OK");
                                 } else if step == 3 {
-                                    let again = strip::active(&app).unwrap();
+                                    let again = strip::active_in(&app,"workspace").unwrap();
                                     assert!(strip::is_home(again.label()));
                                     assert!(again.url().is_ok_and(|url| allowed(&url)));
                                     again
@@ -340,7 +348,7 @@ fn main() {
                                         .unwrap();
                                 } else if step == 4 {
                                     assert_eq!(app.webviews().len(), 4);
-                                    let current = strip::active(&app).unwrap();
+                                    let current = strip::active_in(&app,"workspace").unwrap();
                                     assert!(!strip::is_home(current.label()));
                                     assert_ne!(current.label(), visible.label());
                                     current

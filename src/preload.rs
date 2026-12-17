@@ -66,7 +66,9 @@ fn room(used: u64, budget: u64, loaded: bool) -> bool {
 
 pub fn tick(app: &AppHandle, used: u64) {
     let budget = app.state::<policy::State>().lock().unwrap().budget;
-    maintain(app, used, budget, unsafe { fp_memory_pressure() != 0 });
+    maintain(app, strip::active(app), used, budget, unsafe {
+        fp_memory_pressure() != 0
+    });
 }
 
 // During a provisional navigation WebKit can briefly report about:blank.
@@ -85,7 +87,7 @@ fn usable(page: &Tab) -> bool {
     tabs::is_new_file(&url)
 }
 
-fn maintain(app: &AppHandle, used: u64, budget: u64, pressure: bool) {
+fn maintain(app: &AppHandle, source: Option<Tab>, used: u64, budget: u64, pressure: bool) {
     let cached = parked(app);
     if pressure || !room(used, budget, cached.is_some()) {
         discard(app, 60);
@@ -107,7 +109,7 @@ fn maintain(app: &AppHandle, used: u64, budget: u64, pressure: bool) {
     {
         return;
     }
-    let Some(source) = strip::active(app) else {
+    let Some(source) = source else {
         return;
     };
     let host = source.window();
@@ -117,10 +119,10 @@ fn maintain(app: &AppHandle, used: u64, budget: u64, pressure: bool) {
     park(&source);
 }
 
-pub fn smoke_park(app: &AppHandle) {
-    let source = strip::active(app).unwrap();
+pub fn smoke_park(source: &Tab) {
+    let app = source.app_handle();
     assert!(source.private() && parked(app).is_none());
-    park(&source);
+    park(source);
     assert!(parked(app).is_some());
 }
 
@@ -163,19 +165,23 @@ pub fn take(source: &Tab) -> Option<Tab> {
 // Run only in the signed-out, nonpersistent smoke session. Use history to
 // model the chooser and subsequent editor without creating a Figma file.
 pub fn smoke(app: &AppHandle, step: usize) -> tauri::Result<()> {
-    let active = strip::active(app).unwrap();
+    let active = strip::active_in(app, "workspace").unwrap();
+    let check_pool = |pressure| maintain(app, strip::active_in(app, "workspace"), 0, 0, pressure);
     assert!(active.private());
     match step {
         4 => {
             let _pressure = unsafe { fp_memory_pressure() };
-            let order = strip::order(app);
-            maintain(app, 0, 0, false);
+            let order = strip::order(app, "workspace");
+            check_pool(false);
             let page = parked(app).unwrap();
             assert!(page.private());
-            maintain(app, 0, 0, false);
+            check_pool(false);
             assert_eq!(parked(app).unwrap().label(), page.label());
-            assert_eq!(order, strip::order(app));
-            assert_eq!(strip::active(app).unwrap().label(), active.label());
+            assert_eq!(order, strip::order(app, "workspace"));
+            assert_eq!(
+                strip::active_in(app, "workspace").unwrap().label(),
+                active.label()
+            );
         }
         5 => {
             let page = parked(app).unwrap();
@@ -192,10 +198,13 @@ pub fn smoke(app: &AppHandle, step: usize) -> tauri::Result<()> {
             assert!(tabs::is_new_file(&page.url()?));
             let view = page.view()?.label().to_owned();
             let start = Instant::now();
-            tabs::action(app, "new-tab")?;
+            tabs::action_in(app, "new-tab", "workspace")?;
             eprintln!("Preloaded chooser selected in {:?}", start.elapsed());
-            assert_eq!(strip::active(app).unwrap().view()?.label(), view);
-            maintain(app, 0, 0, false);
+            assert_eq!(
+                strip::active_in(app, "workspace").unwrap().view()?.label(),
+                view
+            );
+            check_pool(false);
             assert!(parked(app).is_none());
             page.view()?
                 .eval("history.replaceState(null,'','/design/Fixture/New')")?;
@@ -203,13 +212,16 @@ pub fn smoke(app: &AppHandle, step: usize) -> tauri::Result<()> {
         7 => {
             assert_eq!(active.url()?.path(), "/design/Fixture/New");
             let count = app.webviews().len();
-            maintain(app, 0, 0, false);
+            check_pool(false);
             assert_eq!(app.webviews().len(), count + 1);
-            maintain(app, 0, 0, true);
+            check_pool(true);
             assert!(parked(app).is_none());
             assert_eq!(app.webviews().len(), count);
-            assert_eq!(strip::active(app).unwrap().label(), active.label());
-            maintain(app, 0, 0, false);
+            assert_eq!(
+                strip::active_in(app, "workspace").unwrap().label(),
+                active.label()
+            );
+            check_pool(false);
             assert!(parked(app).is_none());
             eprintln!("Preload reuse, refill, memory pressure and cooldown OK");
         }

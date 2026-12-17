@@ -116,14 +116,14 @@ pub fn activate(w: &Tab) {
     }
 }
 
-pub fn action(app: &AppHandle, current: Option<Tab>, id: &str) -> tauri::Result<()> {
+pub fn action(app: &AppHandle, current: Option<Tab>, id: &str, host: &str) -> tauri::Result<()> {
     let state = app.state::<State>();
     let budget = state.lock().unwrap().budget;
     match id {
         "reopen" => {
             let target = state.lock().unwrap().closed.pop_front();
             if let Some(item) = target {
-                if let Err(err) = strip::groups::reopen(app, &item) {
+                if let Err(err) = strip::groups::reopen(app, &item, host) {
                     state.lock().unwrap().push(item);
                     return Err(err);
                 }
