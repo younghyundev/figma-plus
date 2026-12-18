@@ -13,6 +13,7 @@ use std::{
 extern "C" {
     fn fp_unsaved_warning(kind: i32) -> i32;
     fn fp_install_quit() -> i32;
+    fn fp_finish_install(allow: i32);
     fn fp_reply_quit(allow: i32);
 }
 
@@ -229,6 +230,19 @@ pub fn approved() -> bool {
     APPROVED.get()
 }
 
+#[no_mangle]
+extern "C" fn fp_quit_in_progress() -> i32 {
+    QUITTING.get().into()
+}
+
+fn decide_quit(allow: bool, finish_install: impl FnOnce(i32)) {
+    APPROVED.set(allow);
+    finish_install(allow.into());
+    if !allow {
+        QUITTING.set(false);
+    }
+}
+
 pub fn quit(app: &AppHandle, native: bool) {
     if QUITTING.get() {
         if native {
@@ -283,9 +297,8 @@ fn start_quit(app: &AppHandle, native: bool, end: Instant, owns_batch: bool) {
         windows.into_iter(),
         Box::new(move |allow| {
             DEADLINE.set(None);
-            APPROVED.set(allow);
+            decide_quit(allow, |value| unsafe { fp_finish_install(value) });
             if !allow {
-                QUITTING.set(false);
                 for tab in active
                     .into_iter()
                     .filter(|tab| tab.sleeping() && tab.selected())
@@ -470,4 +483,20 @@ impl Closing {
             }
         }
     }
+}
+
+#[test]
+fn install_follows_quit_decision() {
+    for allow in [false, true] {
+        QUITTING.set(true);
+        let mut decision = None;
+        decide_quit(allow, |value| {
+            assert_eq!(approved(), allow);
+            decision = Some(value);
+        });
+        assert_eq!(decision, Some(i32::from(allow)));
+        assert_eq!(fp_quit_in_progress(), i32::from(allow));
+    }
+    QUITTING.set(false);
+    APPROVED.set(false);
 }

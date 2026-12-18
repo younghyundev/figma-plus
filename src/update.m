@@ -1,5 +1,7 @@
 #import "strip.h"
 #import "alerts.h"
+#import "self_update.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 extern int fp_compare_release(const char *, const char *, const char *);
 extern void fp_reload_all(void);
@@ -12,9 +14,7 @@ static NSHashTable<FPStrip *> *strips;
 static BOOL busy, offline;
 static NSMenuItem *checkItem;
 
-static NSString *text(NSString *en, NSString *ko) {
-    return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
-}
+#define text fp_update_text
 
 static BOOL validString(id value) {
     return [value isKindOfClass:NSString.class] && [value length] &&
@@ -27,7 +27,11 @@ static int parse(NSData *data, NSString *installed, NSDictionary **result) {
     NSString *version=json[@"version"], *link=json[@"url"];
     if (!validString(version) || !validString(link) || ![NSURL URLWithString:link]) return -1;
     int status=fp_compare_release(installed.UTF8String, version.UTF8String, link.UTF8String);
-    if (status==1 && result) *result=json;
+    if (status==1 && result) {
+        NSMutableDictionary *release=[json mutableCopy];
+        if (!fp_valid_hash(json[@"sha256"])) [release removeObjectForKey:@"sha256"];
+        *result=release;
+    }
     return status;
 }
 
@@ -50,24 +54,72 @@ static FPAlert *dialog(NSInteger dismiss, NSString *title, NSString *body, NSStr
     return alert;
 }
 
+static FPAlert *installDialog(NSString *version) {
+    return dialog(1,text(@"Install and Restart",@"설치하고 다시 시작"),
+        [NSString stringWithFormat:text(@"Install figma-plus %@ and restart?",@"figma-plus %@ 버전을 설치하고 다시 시작할까요?"),version],
+        text(@"Install and Restart",@"설치하고 다시 시작"),text(@"Later",@"나중에"));
+}
+
+static NSInteger manualResult(FPAlert *alert) {
+    fp_show_copies(alert);
+    return alert.runModal;
+}
+
 @interface FPUpdates : NSObject
++ (void)download:(NSDictionary *)release;
 @end
 @implementation FPUpdates
++ (void)offer:(NSURL *)image release:(NSDictionary *)release {
+    if (fp_install_pending() || ![available isEqual:release]) return;
+    if (fp_install_location_error()) { [self download:release]; return; }
+    fp_stop_watch();
+    if (manualResult(installDialog(release[@"version"]))!=NSAlertFirstButtonReturn) return;
+    fp_prepare_install(image,release,^(NSString *problem){
+        NSAlert *error=[NSAlert new];
+        error.messageText=text(@"Update Error",@"업데이트 오류");
+        error.informativeText=problem;
+        [error runModal];
+        [self download:release];
+    });
+}
+
 + (void)show:(id)sender {
     NSDictionary *release=available;
-    if (!release) return;
+    if (!release || fp_install_pending()) return;
+    if (!release[@"sha256"]) { [self download:release]; return; }
+    fp_find_image(release,NO,^(NSURL *image){
+        if (image) [self offer:image release:release];
+        else [self download:release];
+    });
+}
+
++ (void)download:(NSDictionary *)release {
     NSString *detail=text(@"figma-plus %@ is available. You’re using version %@. Download and install the DMG from the release page.",
         @"figma-plus %@ 버전을 사용할 수 있습니다. 지금 버전은 %@입니다. 릴리즈 페이지에서 DMG를 받아 설치하세요.");
-    if (dialog(1,text(@"Update Available",@"업데이트 이용 가능"),
+    FPAlert *alert=dialog(1,text(@"Update Available",@"업데이트 이용 가능"),
         [NSString stringWithFormat:detail,release[@"version"],current],
-        text(@"Open download page",@"다운로드 페이지 열기"),text(@"Not now",@"나중에")).runModal==NSAlertFirstButtonReturn)
-        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:release[@"url"]]];
+        text(@"Open download page",@"다운로드 페이지 열기"),text(@"Not now",@"나중에"));
+    NSString *reason=fp_install_location_error();
+    if (reason) alert.informativeText=[alert.informativeText stringByAppendingFormat:@"\n\n%@",reason];
+    else if (release[@"sha256"]) [alert addButtonWithTitle:text(@"Choose DMG…",@"DMG 선택…")];
+    NSInteger answer=manualResult(alert);
+    if (answer==NSAlertFirstButtonReturn) {
+        if ([NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:release[@"url"]]] && !reason && release[@"sha256"])
+            fp_find_image(release,YES,^(NSURL *image){ [self offer:image release:release]; });
+    } else if (answer==NSAlertThirdButtonReturn) {
+        NSOpenPanel *panel=NSOpenPanel.openPanel;
+        UTType *type=[UTType typeWithFilenameExtension:@"dmg"];
+        if (type) panel.allowedContentTypes=@[type];
+        if (panel.runModal==NSModalResponseOK && [panel.URL.pathExtension.lowercaseString isEqual:@"dmg"])
+            [self offer:panel.URL release:release];
+    }
 }
 
 + (void)finish:(NSData *)data error:(NSString *)error manual:(BOOL)manual {
     NSDictionary *release=nil;
     int status=error ? -1 : parse(data,current,&release);
     if (status>=0) {
+        fp_watch_release_changed(available,release);
         available=release;
         for (FPStrip *strip in strips.allObjects) {
             strip.updateButton.hidden=!available;
@@ -79,16 +131,16 @@ static FPAlert *dialog(NSInteger dismiss, NSString *title, NSString *body, NSStr
     if (status==1) {
         [self show:nil];
     } else if (status==0) {
-        if (dialog(0,text(@"No Update Available",@"사용 가능한 업데이트 없음"),
+        if (manualResult(dialog(0,text(@"No Update Available",@"사용 가능한 업데이트 없음"),
             text(@"You are already using the latest version of figma-plus.\n\nMissing a new feature? Try reloading your tabs and check again.",
                  @"이미 최신 버전의 figma-plus 앱을 사용하고 있습니다.\n\n새로운 기능이 필요하세요? 탭을 다시 로드하여 확인해 보세요."),
-            ok,text(@"Reload All Tabs",@"모든 탭 다시 불러오기")).runModal==NSAlertSecondButtonReturn) fp_reload_all();
+            ok,text(@"Reload All Tabs",@"모든 탭 다시 불러오기")))==NSAlertSecondButtonReturn) fp_reload_all();
     } else {
         NSString *reason=error ?: text(@"Invalid update information.",@"업데이트 정보의 형식이 올바르지 않습니다.");
         NSString *message=text(@"figma-plus could not check for updates.",@"figma-plus 업데이트를 확인하지 못했습니다.");
-        if (dialog(0,text(@"Update Error",@"업데이트 오류"),
+        if (manualResult(dialog(0,text(@"Update Error",@"업데이트 오류"),
             [NSString stringWithFormat:@"%@\n\n%@",message,reason],ok,
-            text(@"Download update manually",@"수동으로 업데이트 다운로드")).runModal==NSAlertSecondButtonReturn)
+            text(@"Download update manually",@"수동으로 업데이트 다운로드")))==NSAlertSecondButtonReturn)
             [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:releases]];
     }
 }
@@ -161,6 +213,18 @@ int fp_smoke_updates(void) {
     if (checkItem.keyEquivalent.length) return 22;
     if (!strips.count) return 23;
     NSString *json=@"{\"version\":\"99999.0.0\",\"url\":\"https://github.com/younghyundev/figma-webview/releases/tag/v99999.0.0\"}";
+    FPAlert *install=installDialog(@"99999.0.0");
+    if (install.window.defaultButtonCell!=install.buttons[0].cell ||
+        ![install.buttons[0].keyEquivalent isEqual:@"\r"] || install.smokeEscape!=install.buttons[1] ||
+        ![install.buttons[1].keyEquivalent isEqual:@"\033"]) return 27;
+    NSString *hash=[@"" stringByPaddingToLength:64 withString:@"a" startingAtIndex:0];
+    for (NSString *value in @[@"", @"bad", hash]) {
+        NSString *sample=value.length ? [json stringByReplacingOccurrencesOfString:@"}" withString:
+            [NSString stringWithFormat:@",\"sha256\":\"%@\"}",value]] : json;
+        NSDictionary *parsed=nil;
+        if (parse([sample dataUsingEncoding:NSUTF8StringEncoding],@"1.0.0",&parsed)!=1 ||
+            (value==hash ? ![parsed[@"sha256"] isEqual:hash] : parsed[@"sha256"]!=nil)) return 28;
+    }
     [FPUpdates finish:[json dataUsingEncoding:NSUTF8StringEncoding] error:nil manual:NO];
     for (FPStrip *strip in strips.allObjects) {
         [strip layoutSubtreeIfNeeded];

@@ -158,6 +158,8 @@ fn controls_failure(code: i32) -> String {
         24 => "update button hidden",
         25 => "update tooltip missing",
         26 => "update button frame empty",
+        27 => "install dialog default or Escape binding",
+        28 => "update checksum parsing",
         30 => "View menu missing",
         31 => "View menu too short",
         32 => "scale separator missing",
@@ -313,6 +315,10 @@ mod tests {
         let check = |s: &str| unsafe { fp_validate_json(s.as_ptr(), s.len()) };
         let json = r#"{"version":"1.10.0","url":"https://github.com/younghyundev/figma-webview/releases/tag/v1.10.0"}"#;
         assert_eq!(check(json), 1);
+        for hash in ["bad", &"a".repeat(64)] {
+            let feed = json.replace('}', &format!(r#","sha256":"{hash}"}}"#));
+            assert_eq!(check(&feed), 1);
+        }
         for older in ["1.9.9", "1.9.8"] {
             assert_eq!(check(&json.replace("1.10.0", older)), 0);
         }

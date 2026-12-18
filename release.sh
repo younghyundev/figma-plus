@@ -166,6 +166,8 @@ hdiutil detach "$mount"
 dist="$root/target/dist/$tag"
 step="cannot write DMG or checksum to $dist"
 (cd "$tmp" && shasum -a 256 "$dmg" > SHA256SUMS.txt)
+sha256=$(awk 'NR==1 {print $1}' "$tmp/SHA256SUMS.txt")
+printf '%s\n' "$sha256" | grep -Eq '^[0-9a-f]{64}$'
 mkdir -p "$dist"
 mv -f "$tmp/$dmg" "$tmp/SHA256SUMS.txt" "$dist/"
 set -- gh release create "$tag" --target "$commit" --title "figma-plus $tag · macOS Universal" \
@@ -204,7 +206,7 @@ file=$(mktemp)
 trap 'rm -f "$file"' EXIT
 published=$(gh release view "$tag" --json publishedAt --jq .publishedAt)
 printf '%s\n' "$published" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
-printf '{"version":"%s","published":"%s","url":"%s"}\n' "$version" "$published" "$url" > "$file"
+printf '{"version":"%s","published":"%s","url":"%s","sha256":"%s"}\n' "$version" "$published" "$url" "$sha256" > "$file"
 gh gist edit "$gist" --filename latest.json "$file"
 gh gist view "$gist" --raw --filename latest.json | python3 -c '
 import json, sys
@@ -217,11 +219,11 @@ SCRIPT
 print_feed_retry() {
     printf "(cd "
     print_arg "$root"
-    printf "&& tag='%s' && version='%s' && url='%s' && gist='%s' || exit 1\n%s\n)\n" "$tag" "$version" "$url" "$gist" "$update_feed"
+    printf "&& tag='%s' && version='%s' && url='%s' && gist='%s' && sha256='%s' || exit 1\n%s\n)\n" "$tag" "$version" "$url" "$gist" "$sha256" "$update_feed"
 }
 if $publish; then
     step="$tag is published. Check gh auth status for gist access, then retry the following commands"
-    if ! (export tag version url gist; sh -c "$update_feed"); then
+    if ! (export tag version url gist sha256; sh -c "$update_feed"); then
         echo "$step" >&2
         print_feed_retry >&2
         step="could not update or verify latest.json. Keep the existing release"
