@@ -10,7 +10,7 @@ extern "C" {
     fn fp_node_smoke(web: *mut c_void, expected: *const c_char) -> i32;
 }
 
-fn node(url: &Url) -> Option<String> {
+pub(crate) fn node(url: &Url) -> Option<String> {
     url.query_pairs()
         .find(|(key, value)| key == "node-id" && !value.trim().is_empty())
         .map(|(_, value)| value.trim().replace(':', "-"))

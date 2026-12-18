@@ -18,6 +18,8 @@ const COMMANDS: &[(&str, &str, Option<&str>)] = &[
     ("memory", "Tab Memory", Some("Cmd+Shift+M")),
     ("new-window", "New Window", Some("Cmd+Shift+N")),
     ("new-tab", "New Tab", Some("Cmd+T")),
+    ("copy", "Copy Link", None),
+    ("titled", "Copy Link with Title", None),
     ("paste-link", "Open Copied Figma Link", Some("Cmd+Shift+O")),
     ("next-tab", "Next Tab", Some("Ctrl+Tab")),
     ("prev-tab", "Previous Tab", Some("Ctrl+Shift+Tab")),
@@ -170,6 +172,8 @@ pub fn action_in(app: &AppHandle, id: &str, host: &str) -> tauri::Result<()> {
         open_in(app, host, link, false, false)?;
     } else if let Some(w) = current {
         match id {
+            "copy" => crate::desktop::share(Some(&w), false),
+            "titled" => crate::titled_link::copy(&w),
             "next-tab" => strip::cycle_from(&w, 1)?,
             "prev-tab" => strip::cycle_from(&w, -1)?,
             "close-tab" => strip::close(&w)?,

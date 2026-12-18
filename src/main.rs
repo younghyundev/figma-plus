@@ -24,6 +24,7 @@ mod policy;
 mod preload;
 mod session;
 mod tabs;
+mod titled_link;
 mod unsaved;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager};
@@ -495,6 +496,7 @@ fn main() {
                 if !smoke && !probe && !desktop::install_link_menu() { eprintln!("Could not install Figma links menu"); }
                 if !smoke && !probe { notify::init(app); }
                 controls::install();
+                titled_link::install(smoke);
             }
             if probe || smoke || bench {
                 return;

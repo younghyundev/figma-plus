@@ -455,7 +455,10 @@ enum { FPFigma=4 };
 
     [menu addItem:NSMenuItem.separatorItem];
     int flags=self.flags ? self.flags(tab.key.UTF8String) : 0;
-    if (flags & FPShare) [self addCopy:menu command:[@"copy/" stringByAppendingString:tab.key]];
+    if (flags & FPShare) {
+        [self addCopy:menu command:[@"copy/" stringByAppendingString:tab.key]];
+        [self add:menu text:localized(@"Copy Link with Title",@"제목과 함께 링크 복사") command:[@"titled/" stringByAppendingString:tab.key]];
+    }
     if (flags & FPLive) [self add:menu text:localized(@"Reload",@"다시 로드")
         command:[@"reload/" stringByAppendingString:tab.key]];
     if (!pinned) {
@@ -580,7 +583,7 @@ enum { FPFigma=4 };
         if ([self otherStrip:window]) [expected addObject:@"join"];
     }
     if (![expected containsObject:@"join"]) return NO;
-    [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"reload",
+    [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"titled",@"reload",
         @"-",@"add-group",@"tab-color",@"browser",@"-",@"others",@"close-all"]];
     if (self.flags && (self.flags(tab.key.UTF8String) & FPFigma))
         [expected insertObject:@"figma" atIndex:[expected indexOfObject:@"browser"]+1];

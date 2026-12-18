@@ -5,6 +5,7 @@ fn main() {
     println!("cargo:rustc-link-lib=framework=Security");
     println!("cargo:rerun-if-changed=src/unsaved.m");
     println!("cargo:rerun-if-changed=src/node_link.m");
+    println!("cargo:rerun-if-changed=src/titled_link.m");
     println!("cargo:rerun-if-changed=src/handler.m");
     println!("cargo:rerun-if-changed=src/memory_window.m");
     println!("cargo:rerun-if-changed=src/native.m");
@@ -26,6 +27,7 @@ fn main() {
     cc::Build::new()
         .file("src/unsaved.m")
         .file("src/node_link.m")
+        .file("src/titled_link.m")
         .file("src/controls.m")
         .file("src/update.m")
         .file("src/notify.m")
