@@ -123,6 +123,8 @@ pub fn smoke_sleep(
     crate::policy::pin(tab, false);
     assert!(!tab.can_sleep(&Url::parse(crate::HOME).unwrap()));
     let name = tab.title()?;
+    crate::memory::refresh(app);
+    crate::memory_history::smoke(app);
     let old_pid = crate::memory::renderer(tab);
     let current = tab.clone();
     crate::policy::review::smoke(app, tab, move || {

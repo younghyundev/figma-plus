@@ -16,6 +16,7 @@ mod desktop;
 mod export;
 mod links;
 mod memory;
+mod memory_history;
 mod node_link;
 mod picker;
 mod policy;
