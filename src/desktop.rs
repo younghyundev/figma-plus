@@ -120,7 +120,7 @@ extern "C" fn menu_flags(label: *const c_char) -> i32 {
     i32::from(link.is_some()) | (i32::from(tab.view().is_ok()) << 1) | (i32::from(figma) << 2)
 }
 
-fn share(tab: Option<&Tab>, browser: bool) {
+pub(crate) fn share(tab: Option<&Tab>, browser: bool) {
     let url = match tab {
         Some(tab) => tab.url().ok(),
         None => crate::Url::parse(HOME).ok(),
@@ -262,12 +262,15 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             }
             _ => (),
         }
-    } else if let Some((op, label)) = cmd
-        .split_once('/')
-        .filter(|(op, _)| matches!(*op, "copy" | "browser" | "figma" | "reload" | "others"))
-    {
+    } else if let Some((op, label)) = cmd.split_once('/').filter(|(op, _)| {
+        matches!(
+            *op,
+            "copy" | "titled" | "browser" | "figma" | "reload" | "others"
+        )
+    }) {
         if let Some(target) = menu_tab(label) {
             match op {
+                "titled" => crate::titled_link::copy(&target),
                 "figma" => {
                     if let Some(url) = tabs::figma_link(target.url()?) {
                         if !forward_to_figma(&url) {
