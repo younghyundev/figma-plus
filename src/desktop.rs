@@ -134,6 +134,24 @@ fn share(tab: Option<&Tab>, browser: bool) {
     }
 }
 
+fn show_dock_window(app: &AppHandle, host: &tauri::Window) -> tauri::Result<()> {
+    app.show()?;
+    host.show()?;
+    activate();
+    Ok(())
+}
+
+fn dock_recent(
+    items: &[policy::Closed],
+    id: &str,
+    open: impl FnOnce(&policy::Closed) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    if let Some(item) = items.iter().find(|item| item.id == id) {
+        open(item)?;
+    }
+    Ok(())
+}
+
 extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     let Some(app) = APP.get() else { return };
     if source.is_null() || command.is_null() {
@@ -144,6 +162,28 @@ extern "C" fn dispatch(source: *const c_char, command: *const c_char) {
     let command = unsafe { CStr::from_ptr(command) }.to_string_lossy();
     if command == "new-window" {
         if tabs::action(app, &command).is_err() {
+            objc2_app_kit::NSBeep();
+        }
+        return;
+    }
+    if source.is_empty() {
+        let result = if let Some(id) = command.strip_prefix("switch/") {
+            let Some(tab) = Tab::get(app, id) else { return };
+            show_dock_window(app, &tab.window()).and_then(|_| strip::select(&tab))
+        } else if let Some(id) = command.strip_prefix("recent/") {
+            dock_recent(&recent(app), id, |item| {
+                // A live document takes precedence over its former group on reopen.
+                let existing = item.rest.is_none() && picker::existing(app, &item.url).is_some();
+                let label = strip::focused(app);
+                let host = app.get_window(&label).ok_or(tauri::Error::WindowNotFound)?;
+                show_dock_window(app, &host)?;
+                reopen_item(app, item, &label)?;
+                strip::dock::focus_reopened(app, item, existing)
+            })
+        } else {
+            return;
+        };
+        if result.is_err() {
             objc2_app_kit::NSBeep();
         }
         return;
@@ -171,6 +211,31 @@ pub fn smoke_command(host: &tauri::Window, cmd: &str) {
 
 fn should_wake(expected: &str, selected: &str, sleeping: bool) -> bool {
     expected == selected && sleeping
+}
+
+fn reopen_recent(app: &AppHandle, label: &str) -> tauri::Result<()> {
+    let state = app.state::<policy::State>();
+    let target = state
+        .lock()
+        .unwrap()
+        .closed
+        .iter()
+        .find(|item| item.id == label)
+        .cloned();
+    if let Some(item) = target {
+        reopen_item(app, &item, &strip::focused(app))?;
+    }
+    Ok(())
+}
+
+fn reopen_item(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Result<()> {
+    strip::groups::reopen(app, item, host)?;
+    app.state::<policy::State>()
+        .lock()
+        .unwrap()
+        .closed
+        .retain(|entry| entry.id != item.id);
+    Ok(())
 }
 
 fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
@@ -254,18 +319,7 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
             strip::select(&target)?;
         }
     } else if let Some(label) = cmd.strip_prefix("recent/") {
-        let state = app.state::<policy::State>();
-        let target = state
-            .lock()
-            .unwrap()
-            .closed
-            .iter()
-            .find(|item| item.id == label)
-            .cloned();
-        if let Some(item) = target {
-            strip::groups::reopen(app, &item, &strip::focused(app))?;
-            state.lock().unwrap().closed.retain(|item| item.id != label);
-        }
+        reopen_recent(app, label)?;
     } else if matches!(cmd, "files" | "home") {
         home(w)?;
     } else if cmd == "new-tab" {
@@ -298,6 +352,17 @@ pub fn home(w: &Tab) -> tauri::Result<()> {
     crate::show_home(&w.window(), w.private()).map(|_| ())
 }
 
+pub(crate) fn recent(app: &AppHandle) -> Vec<policy::Closed> {
+    app.state::<policy::State>()
+        .lock()
+        .unwrap()
+        .closed
+        .iter()
+        .filter(|item| item.rest.is_some() || item.url.as_str() != HOME)
+        .cloned()
+        .collect()
+}
+
 pub fn overview(w: &Tab) -> tauri::Result<()> {
     let raw = w.window().ns_window()?;
     if unsafe { fp_begin_home(raw) } == 0 {
@@ -322,14 +387,9 @@ pub fn overview(w: &Tab) -> tauri::Result<()> {
     }
     group(raw, 0, pins);
     group(raw, 1, others);
-    let recent = app
-        .state::<policy::State>()
-        .lock()
-        .unwrap()
-        .closed
-        .iter()
-        .filter(|item| item.rest.is_some() || item.url.as_str() != HOME)
-        .map(|item| (item.title.clone(), format!("recent/{}", item.id)))
+    let recent = recent(app)
+        .into_iter()
+        .map(|item| (item.title, format!("recent/{}", item.id)))
         .collect();
     group(raw, 2, recent);
     unsafe { fp_show_home(raw) }
@@ -520,4 +580,24 @@ fn delayed_wake_requires_the_same_sleeping_selection() {
     assert!(should_wake("a", "a", true));
     assert!(!should_wake("a", "b", true));
     assert!(!should_wake("a", "a", false));
+}
+
+#[test]
+fn dock_ignores_expired_recent_command() {
+    let items = [policy::Closed {
+        id: "live".into(),
+        title: "Design".into(),
+        url: crate::Url::parse(HOME).unwrap(),
+        group: None,
+        color: None,
+        rest: None,
+    }];
+    dock_recent(&items, "expired", |_| panic!("unexpected activation")).unwrap();
+    let mut opened = false;
+    dock_recent(&items, "live", |_| {
+        opened = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(opened);
 }

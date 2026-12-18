@@ -2,6 +2,8 @@ use crate::{desktop, policy, tabs, AppHandle, Manager, Tab};
 use std::{collections::HashMap, sync::Mutex};
 use tauri::{window::WindowBuilder, LogicalPosition, LogicalSize, WindowEvent};
 
+#[path = "dock.rs"]
+pub mod dock;
 #[path = "groups.rs"]
 pub mod groups;
 pub const HEIGHT: f64 = 38.;

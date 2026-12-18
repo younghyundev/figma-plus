@@ -64,6 +64,7 @@ pub(super) fn smoke_windows(app: &AppHandle) -> tauri::Result<()> {
     assert!(first.selected() && target.selected());
     assert_eq!(from.title()?, "Tab 1");
     assert_eq!(to.title()?, "Tab 1");
+    strip::dock::smoke();
     smoke_command(from, &format!("pin/{}", first.label()));
     assert!(policy::pinned(app, first.label()));
     assert_eq!(from.title()?, "★ Tab 1");

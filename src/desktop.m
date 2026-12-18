@@ -127,15 +127,80 @@ static FPCommand dockCommand;
 @interface FPDock : NSObject
 @end
 @implementation FPDock
++ (void)choose:(NSMenuItem *)sender {
+    NSString *command=sender.representedObject;
+    if (dockCommand) dockCommand("",command.UTF8String);
+}
 + (void)newWindow:(id)sender { if (dockCommand) dockCommand("","new-window"); }
 @end
+extern void fp_populate_dock(void *menu,const char *hosts);
+
+// Return the UTF-8 prefix length, reserving one character for the ellipsis.
+size_t fp_dock_prefix(const unsigned char *bytes, size_t length) {
+    @autoreleasepool {
+        NSString *title = [[NSString alloc] initWithBytes:bytes length:length
+                                                encoding:NSUTF8StringEncoding];
+        NSUInteger end = 0, prefix = 0;
+        for (NSUInteger count = 0; count < 60; count++) {
+            if (end >= title.length) return length;
+            prefix = end;
+            end = NSMaxRange([title rangeOfComposedCharacterSequenceAtIndex:end]);
+        }
+        if (end == title.length) return length;
+        return [[title substringToIndex:prefix] lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
+    }
+}
+
+void *fp_dock_row(void *raw,const char *title,const char *command,size_t swatch,
+                  int checked,int indent,int submenu,int separator) {
+    NSMenu *menu=(__bridge NSMenu *)raw;
+    if (separator) [menu addItem:NSMenuItem.separatorItem];
+    NSMenuItem *item=[menu addItemWithTitle:[NSString stringWithUTF8String:title]
+        action:command ? @selector(choose:) : NULL keyEquivalent:@""];
+    if (command) {
+        item.target=FPDock.class;
+        item.representedObject=[NSString stringWithUTF8String:command];
+    } else if (submenu) {
+        item.submenu=[[NSMenu alloc] initWithTitle:item.title];
+    } else {
+        item.enabled=NO;
+    }
+    if (swatch) item.image=tabSwatch(swatch);
+    if (checked) item.state=NSControlStateValueOn;
+    item.indentationLevel=indent;
+    return (__bridge void *)item.submenu;
+}
+
 static NSMenu *dockMenu(id delegate,SEL selector,NSApplication *app) {
     (void)delegate; (void)selector; (void)app;
     NSMenu *menu=[NSMenu new];
     NSMenuItem *item=[menu addItemWithTitle:local(@"New window",@"새로운 창")
         action:@selector(newWindow:) keyEquivalent:@""];
     item.target=FPDock.class;
+    NSMutableArray *hosts=[NSMutableArray array];
+    for (NSWindow *window in app.orderedWindows) {
+        FPDesktop *desktop=objc_getAssociatedObject(window,&toolbarKey);
+        if (desktop.source) [hosts addObject:desktop.source];
+    }
+    fp_populate_dock((__bridge void *)menu,[hosts componentsJoinedByString:@"\n"].UTF8String);
     return menu;
+}
+
+int fp_check_dock(void) {
+    NSMenu *menu=[NSApp.delegate applicationDockMenu:NSApp];
+    if (menu.numberOfItems<4) return 0;
+    NSMenuItem *first=[menu itemAtIndex:0];
+    if (![first.title isEqual:local(@"New window",@"새로운 창")] ||
+        first.action!=@selector(newWindow:) || ![menu itemAtIndex:1].isSeparatorItem) return 0;
+    for (NSInteger i=2;i<=3;i++) {
+        NSMenuItem *window=[menu itemAtIndex:i];
+        NSMenu *tabs=window.submenu;
+        if (tabs.numberOfItems!=2 || ![window.title isEqual:@"Tab 1"] ||
+            [tabs itemAtIndex:0].state!=NSControlStateValueOn ||
+            [tabs itemAtIndex:1].state!=NSControlStateValueOff ||
+            ![[tabs itemAtIndex:1].title isEqual:@"Tab 2"]) return 0;
+    }
+    return 1;
 }
 
 // Both windows are borrowed from Tauri on the main thread.
