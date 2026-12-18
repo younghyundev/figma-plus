@@ -1,4 +1,5 @@
 // WKDownload reports the original URL but no path or download ID on macOS.
+mod archive;
 mod dialog;
 mod files;
 mod queue;
@@ -57,10 +58,13 @@ pub fn discard(app: &AppHandle, label: &str) {
     }
 }
 
-fn save(job: &Job) -> Result<(), i32> {
+fn save(job: &Job) -> Result<Option<archive::Notice>, i32> {
     match &job.choice {
-        Choice::Save(target) => publish(&job.temp.0, target).map_err(|_| 0),
-        Choice::WebP(target) => webp::save(&job.temp, target, &job.name),
+        Choice::Save(target) => publish(&job.temp.0, target).map(|_| None).map_err(|_| 0),
+        Choice::WebP(target) if archive::extension(&job.name).is_some() => {
+            archive::save(&job.temp, target)
+        }
+        Choice::WebP(target) => webp::save(&job.temp, target, &job.name).map(|_| None),
         _ => unreachable!("only completed save requests reach the worker"),
     }
 }
@@ -75,7 +79,9 @@ fn settle(app: &AppHandle) {
         let tab = job.tab.clone();
         let result = std::thread::Builder::new().spawn(move || {
             let result = save(&job);
-            if let Err(reason) = result {
+            if let Ok(Some(notice)) = result {
+                dialog::zip_saved(&worker, &job.tab, notice);
+            } else if let Err(reason) = result {
                 if worker.state::<Smoke>().0.is_some() {
                     eprintln!("Export failed for {} (reason {reason})", job.name);
                 }

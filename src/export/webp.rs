@@ -12,6 +12,8 @@ use std::{
 
 type Consume = unsafe extern "C" fn(*mut c_void, *const u8, i32, i32, *const u8, usize) -> i32;
 extern "C" {
+    fn fp_decode_bytes(bytes: *const u8, len: usize, context: *mut c_void, consume: Consume)
+        -> i32;
     fn fp_decode(path: *const c_char, context: *mut c_void, consume: Consume) -> i32;
 }
 
@@ -37,16 +39,39 @@ pub(super) fn target(path: &Path) -> PathBuf {
     result.into()
 }
 
-fn serialized<T>(convert: impl FnOnce() -> T) -> T {
+pub(super) fn serialized<T>(convert: impl FnOnce() -> T) -> T {
     static CONVERSION: Mutex<()> = Mutex::new(());
     let _guard = CONVERSION.lock().unwrap_or_else(|err| err.into_inner());
     convert()
 }
 
 #[derive(Default)]
-struct Encoder {
+pub(super) struct Encoder {
     lossless: bool,
     data: WebPData,
+}
+
+impl Encoder {
+    pub(super) fn from_bytes(bytes: &[u8], ext: &str) -> Option<Self> {
+        let mut enc = Self {
+            lossless: ext.eq_ignore_ascii_case("png"),
+            ..Default::default()
+        };
+        let status = unsafe {
+            fp_decode_bytes(
+                bytes.as_ptr(),
+                bytes.len(),
+                std::ptr::addr_of_mut!(enc).cast(),
+                encode,
+            )
+        };
+        (status == 0).then_some(enc)
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        // Only successful encodes expose their owned WebPData.
+        unsafe { slice::from_raw_parts(self.data.bytes, self.data.size) }
+    }
 }
 
 impl Drop for Encoder {
@@ -118,7 +143,7 @@ fn convert(temp: &Temp, target: &Path, name: &str) -> Result<(), i32> {
         return Err(status);
     }
     let stage = temp.0.with_file_name("encoded.webp");
-    let data = unsafe { slice::from_raw_parts(enc.data.bytes, enc.data.size) };
+    let data = enc.bytes();
     fs::OpenOptions::new()
         .create_new(true)
         .write(true)
