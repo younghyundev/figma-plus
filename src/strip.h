@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 
+NSImage *tabSwatch(NSInteger index);
 NSArray<NSString *> *fpColorNames(void);
 NSColor *fpPalette(NSInteger index, NSInteger shade);
 

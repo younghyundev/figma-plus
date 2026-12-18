@@ -49,7 +49,7 @@ static void drawTabBackground(FPCell *cell) {
     }
 }
 
-static NSImage *tabSwatch(NSInteger index) {
+NSImage *tabSwatch(NSInteger index) {
     return [NSImage imageWithSize:NSMakeSize(14,14) flipped:NO drawingHandler:^BOOL(NSRect rect) {
         NSBezierPath *circle=[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(rect,1,1)];
         if (index) {
