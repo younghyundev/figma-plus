@@ -284,12 +284,12 @@ void fp_defer_wake(void *raw,const char *key) {
     }];
 }
 
-void fp_update(void *raw,const char *idStr,const char *title,const char *alias,const char *icon,const char *ram,int active){
+void fp_update(void *raw,const char *idStr,const char *title,const char *alias,const char *icon,const char *ram,uint8_t warning,int active){
     FPDesktop *d=controller(raw);
     NSString *key=[NSString stringWithUTF8String:idStr];
     [d.strip update:key title:[NSString stringWithUTF8String:title]
                alias:alias ? [NSString stringWithUTF8String:alias] : nil icon:[NSString stringWithUTF8String:icon]
-                 ram:ram ? [NSString stringWithUTF8String:ram] : nil active:active];
+                 ram:ram ? [NSString stringWithUTF8String:ram] : nil warning:warning active:active];
 }
 void fp_groups(void *raw,const char *data,const char *focus) {
     [controller(raw).strip applyGroups:[NSString stringWithUTF8String:data] edit:[NSString stringWithUTF8String:focus]];
@@ -302,7 +302,12 @@ int fp_check_group(void *raw,const char **lastClose) {
     FPStrip *strip=controller(raw).strip;
     return strip ? [strip checkGroup:lastClose] : 1;
 }
-int fp_check_menus(void *raw) { return [controller(raw).strip checkMenus]; }
+int fp_check_menus(void *raw) {
+    NSMenu *tabs=[NSApp.mainMenu itemWithTitle:@"Tabs"].submenu;
+    NSInteger index=[tabs indexOfItemWithTitle:local(@"RAM Warning",@"RAM 경고")];
+    return index>0 && index==[tabs indexOfItemWithTitle:@"Memory Limit…"]+1 &&
+        [tabs itemAtIndex:index].submenu.numberOfItems==5 && [controller(raw).strip checkMenus];
+}
 int fp_check_strip(void *raw,NSUInteger count,NSUInteger measured){
     return [controller(raw).strip checkCount:count measured:measured];
 }

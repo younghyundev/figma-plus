@@ -91,7 +91,7 @@ struct Measurements {
 }
 
 impl Measurements {
-    fn measure(&mut self, w: &Tab, title: Option<String>) -> (Option<u64>, bool) {
+    fn measure(&mut self, w: &Tab, title: Option<String>) -> (Option<u64>, bool, Option<i32>) {
         let (bytes, shared, pid) = reading(w, &mut self.seen);
         if let Some(pid) = pid {
             if shared {
@@ -103,7 +103,7 @@ impl Measurements {
                 }
             }
         }
-        (bytes, shared)
+        (bytes, shared, pid)
     }
 
     fn finish(self) -> HashMap<i32, Option<u64>> {
@@ -114,11 +114,16 @@ impl Measurements {
 
 pub fn refresh(app: &AppHandle) -> u64 {
     let mut measurements = Measurements::default();
+    let mut samples = Vec::new();
     for w in Tab::all(app) {
         if w.sleeping() || w.crashed() {
             continue;
         }
-        let (bytes, _) = measurements.measure(&w, Some(w.title().unwrap_or_default()));
+        let (bytes, _, pid) = measurements.measure(&w, Some(w.title().unwrap_or_default()));
+        samples.push((w, pid, bytes));
+    }
+    crate::ram_warning::evaluate(app, &samples);
+    for (w, _, bytes) in samples {
         update_label(&w, bytes);
     }
     if let Some(page) = crate::preload::parked(app) {
@@ -154,7 +159,7 @@ pub fn sample(app: &AppHandle) -> Sample {
             rows.push(format!("Deep sleep  ·  {name}"));
             continue;
         }
-        let (bytes, shared) = measurements.measure(&w, Some(title));
+        let (bytes, shared, _) = measurements.measure(&w, Some(title));
         update_label(&w, bytes);
         let value = match bytes {
             Some(_) if shared => format!("{} (shared)", ram_text(bytes)),
@@ -164,7 +169,7 @@ pub fn sample(app: &AppHandle) -> Sample {
         rows.push(format!("{value}  ·  {name}"));
     }
     if let Some(page) = crate::preload::parked(app) {
-        let (bytes, shared) = measurements.measure(&page, None);
+        let (bytes, shared, _) = measurements.measure(&page, None);
         let suffix = if shared { " (shared)" } else { "" };
         rows.push(format!(
             "{}{}  ·  New file (preloaded)",

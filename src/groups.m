@@ -86,6 +86,10 @@ static NSDictionary *attributes(void) {
     if (p.x>=NSMinX(self.frame)+self.labelWidth) return nil;
     return [super hitTest:p];
 }
+- (NSColor *)bandOverlay {
+    if (self.activeGroup || self.popup || ![self.strip hoveringGroup:self]) return nil;
+    return [NSColor.labelColor colorWithAlphaComponent:.08];
+}
 - (void)drawRect:(NSRect)dirty {
     BOOL dark=[[self.effectiveAppearance bestMatchFromAppearancesWithNames:
         @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]] isEqual:NSAppearanceNameDarkAqua];
@@ -97,8 +101,9 @@ static NSDictionary *attributes(void) {
     NSColor *border=[NSColor.labelColor colorWithAlphaComponent:.14];
     if (self.expanded) {
         NSRectFill(self.bounds);
-        if (!self.activeGroup && !self.popup && [self.strip hoveringGroup:self]) {
-            [[NSColor.labelColor colorWithAlphaComponent:.08] setFill];
+        NSColor *overlay=self.bandOverlay;
+        if (overlay) {
+            [overlay setFill];
             NSRectFillUsingOperation(self.bounds,NSCompositingOperationSourceOver);
         }
         [border setFill];

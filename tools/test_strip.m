@@ -101,13 +101,53 @@ static void checkMenuColors(FPStrip *strip,FPCell *cell,BOOL pinned) {
     }
 }
 
+static CGFloat relativeLuminance(NSColor *color) {
+    CGFloat rgb[4];
+    [color getComponents:rgb];
+    for (int i=0;i<3;i++)
+        rgb[i]=rgb[i]<=.04045 ? rgb[i]/12.92 : pow((rgb[i]+.055)/1.055,2.4);
+    return .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2];
+}
+
 static NSColor *backgroundPixel(FPCell *cell) {
     NSBitmapImageRep *bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
         pixelsWide:NSWidth(cell.bounds) pixelsHigh:38 bitsPerSample:8 samplesPerPixel:4
         hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
-    drawTabBackground(cell);
+    if (cell.group && !cell.tintIndex) {
+        NSCAssert(bitmap.pixelsWide>100,@"Grouped RAM label hidden");
+        [NSGraphicsContext saveGraphicsState];
+        CGContextTranslateCTM(NSGraphicsContext.currentContext.CGContext,
+                              NSMinX(cell.group.frame)-NSMinX(cell.frame),0);
+        [cell.group drawRect:cell.group.bounds];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+    if (cell.warning) [cell drawRect:cell.bounds];
+    else drawTabBackground(cell);
+    if (cell.warning && bitmap.pixelsWide>100) {
+        NSInteger right=bitmap.pixelsWide-27;
+        NSCAssert([[bitmap colorAtX:right+1 y:19] isEqual:[bitmap colorAtX:right+6 y:19]],
+                  @"Unexpected RAM background on %@",cell.key);
+        NSColor *expected=[ramInk(cell,nil) colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        NSColor *background=[[bitmap colorAtX:right+1 y:19] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        CGFloat fg=relativeLuminance(expected),bg=relativeLuminance(background);
+        CGFloat ratio=(MAX(fg,bg)+.05)/(MIN(fg,bg)+.05);
+        CGFloat hue=expected.hueComponent*360;
+        NSCAssert(hue>=25 && hue<=35,@"Unexpected warning hue %@",expected);
+        NSCAssert(ratio>=4.5,@"Contrast %.3f for %@ on %@",ratio,expected,background);
+        BOOL orange=NO;
+        for (NSInteger x=bitmap.pixelsWide-75;x<bitmap.pixelsWide-27;x++) {
+            for (NSInteger y=12;y<26;y++) {
+                NSColor *pixel=[[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                if (fabs(pixel.redComponent-expected.redComponent)<.10 &&
+                    fabs(pixel.greenComponent-expected.greenComponent)<.10 &&
+                    fabs(pixel.blueComponent-expected.blueComponent)<.10)
+                    orange=YES;
+            }
+        }
+        NSCAssert(orange,@"No orange RAM glyphs on %@",cell.key);
+    }
     [NSGraphicsContext restoreGraphicsState];
     return [[bitmap colorAtX:15 y:19] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
 }
@@ -140,11 +180,11 @@ static void checkTabColors(NSWindow *window) {
         for (FPCell *cell in strip.cells) checkMenuColors(strip,cell,[cell.key isEqual:@"pin"]);
     }
     NSCAssert(![[strip commands:[strip homeMenu]] containsObject:@"set-alias"],@"Home has alias");
-    [strip update:@"doc" title:@"Doc" alias:@"★ Local" icon:@"◆" ram:@"◌" active:NO];
+    [strip update:@"doc" title:@"Doc" alias:@"★ Local" icon:@"◆" ram:@"◌" warning:0 active:NO];
     FPCell *doc=[strip lookup:@"doc"];
     checkMenuColors(strip,doc,NO);
     NSCAssert([doc.alias isEqual:@"★ Local"] && [doc.toolTip hasPrefix:@"Doc  ·  "],@"Wrong alias");
-    [strip update:@"doc" title:@"Renamed" alias:@"★ Local" icon:@"◆" ram:@"23 MB" active:NO];
+    [strip update:@"doc" title:@"Renamed" alias:@"★ Local" icon:@"◆" ram:@"23 MB" warning:0 active:NO];
     NSCAssert([doc.toolTip isEqual:@"Renamed  ·  23 MB"],@"Stale tooltip");
     [strip update:@"doc" title:@"Doc" icon:@"◆" ram:@"—" active:NO];
     NSCAssert(!doc.alias,@"Alias not cleared");
@@ -156,6 +196,42 @@ static void checkTabColors(NSWindow *window) {
             for (FPCell *cell in strip.cells) {
                 BOOL plain=[cell.key isEqual:@"plain"];
                 checkPixel(cell,plain ? gray(240,30) : fpPalette(4,dark));
+                for (int selected=0;selected<=1;selected++) {
+                    cell.selectedTab=selected;
+                    updateCaption(cell,cell.name,cell.alias,cell.symbol,@"3072 MiB",3);
+                    NSCAssert([cell.toolTip containsString:@"3 GiB"],@"Missing warning %@",theme);
+                    NSInteger original=cell.tintIndex;
+                    for (NSInteger tint=plain ? 0 : 1;tint<=(plain ? 0 : 8);tint++) {
+                        cell.tintIndex=tint;
+                        for (int hover=0;hover<=1;hover++) {
+                            cell.hovering=hover;
+                            backgroundPixel(cell);
+                        }
+                        cell.hovering=NO;
+                    }
+                    if (cell.group) {
+                        FPGroupHeader *group=cell.group;
+                        NSInteger color=group.color;
+                        BOOL active=group.activeGroup;
+                        group.appearance=[NSAppearance appearanceNamed:theme];
+                        group.activeGroup=selected;
+                        cell.tintIndex=0;
+                        for (NSInteger index=0;index<8;index++) {
+                            group.color=index;
+                            backgroundPixel(cell);
+                            cell.hovering=YES;
+                            backgroundPixel(cell);
+                            cell.hovering=NO;
+                        }
+                        group.color=color;
+                        group.activeGroup=active;
+                        group.appearance=nil;
+                    }
+                    cell.tintIndex=original;
+                    updateCaption(cell,cell.name,cell.alias,cell.symbol,@"3072 MiB",0);
+                    NSCAssert(![cell.toolTip containsString:@"3 GiB"],@"Stale warning");
+                }
+                cell.selectedTab=NO;
                 if (plain) continue;
                 NSColor *ink=[cell.closeButton.contentTintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
                 NSCAssert(ink.alphaComponent==1 && (dark ? ink.redComponent>.95 : ink.redComponent<.1),@"Low contrast %@ %@",theme,ink);
