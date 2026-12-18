@@ -76,7 +76,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(copy) NSString *symbol;
 @property(copy) NSString *ram;
 @property(strong) FPGroupHeader *group;
-@property NSInteger tintIndex;
+@property NSInteger tintIndex,warning;
 @property BOOL selectedTab;
 @property(nonatomic) BOOL hovering;
 @property(strong) NSButton *closeButton;
@@ -127,8 +127,8 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         (self.selectedTab || self.hovering ? NSColor.labelColor : NSColor.secondaryLabelColor);
     NSDictionary *font=@{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
                          NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:style};
-    NSDictionary *small=@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
-                           NSForegroundColorAttributeName:self.tintIndex ? ink : NSColor.secondaryLabelColor};
+    NSDictionary *small=@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:10 weight:(self.warning ? NSFontWeightSemibold : NSFontWeightRegular)],
+                           NSForegroundColorAttributeName:ramInk(self,ink)};
     NSDictionary *colors=@{@"◆":NSColor.systemBlueColor,@"✳":NSColor.systemPurpleColor,@"▤":NSColor.systemOrangeColor};
     NSString *icon=self.symbol.length ? self.symbol : @"▱";
     [icon drawAtPoint:NSMakePoint(8,10) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14],
@@ -618,10 +618,10 @@ enum { FPFigma=4 };
 }
 - (void)update:(NSString *)key title:(NSString *)title icon:(NSString *)symbol
            ram:(NSString *)ram active:(BOOL)active {
-    [self update:key title:title alias:nil icon:symbol ram:ram active:active];
+    [self update:key title:title alias:nil icon:symbol ram:ram warning:[self lookup:key].warning active:active];
 }
 - (void)update:(NSString *)key title:(NSString *)title alias:(NSString *)alias icon:(NSString *)symbol
-           ram:(NSString *)ram active:(BOOL)active {
+           ram:(NSString *)ram warning:(NSInteger)warning active:(BOOL)active {
     BOOL home=[key hasPrefix:@"home-"];
     FPCell *c=[self lookup:key];
     if (home) {
@@ -660,7 +660,7 @@ enum { FPFigma=4 };
     }
     if (home) return;
     c.closeButton.hidden=!(c.selectedTab || c.hovering);
-    updateCaption(c,title,alias,symbol,ram);
+    updateCaption(c,title,alias,symbol,ram,warning);
 }
 - (void)remove:(NSString *)key {
     FPCell *c=[self lookup:key];

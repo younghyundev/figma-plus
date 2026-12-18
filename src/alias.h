@@ -22,13 +22,17 @@ static NSString *aliasEditorValue(NSString *title,NSString *alias) {
     return [title hasPrefix:@"★ "] ? withoutPin(alias) : alias;
 }
 
-static void updateCaption(FPCell *c,NSString *title,NSString *alias,NSString *symbol,NSString *ram) {
-    if ([title isEqual:c.name] && (alias==c.alias || [alias isEqual:c.alias]) &&
+static void updateCaption(FPCell *c,NSString *title,NSString *alias,NSString *symbol,NSString *ram,NSInteger warning) {
+    if (![(ram ?: c.ram) hasSuffix:@" MiB"]) warning=0;
+    if (warning==c.warning && [title isEqual:c.name] && (alias==c.alias || [alias isEqual:c.alias]) &&
         [symbol isEqual:c.symbol] && (!ram || [ram isEqual:c.ram])) return;
+    c.warning=warning;
     c.name=title; c.alias=alias; c.symbol=symbol;
     if (ram) c.ram=ram;
     NSString *usage=[c.ram isEqual:@"◌"] ? localized(@"Deep sleep · Select to reload",@"깊은 절전 · 선택하면 다시 열립니다") : c.ram;
     c.toolTip=[NSString stringWithFormat:@"%@  ·  %@",c.name,usage];
+    if (warning) c.toolTip=[c.toolTip stringByAppendingFormat:
+        localized(@"\nRAM Warning: %ld GiB reached",@"\nRAM 경고: %ld GiB 넘음"),(long)warning];
     c.accessibilityLabel=alias ? [NSString stringWithFormat:@"%@  ·  %@",alias,c.toolTip] : c.toolTip;
     c.needsDisplay=YES;
 }

@@ -46,6 +46,45 @@ extern "C" fn fp_notify_script() -> *const c_char {
     concat!(include_str!("notify.js"), "\0").as_ptr().cast()
 }
 
+pub fn ram(id: &str, name: &str, bytes: u64) {
+    if APP.get().is_none() {
+        return;
+    }
+    extern "C" {
+        fn fp_ram_notify(id: *const c_char, name: *const c_char, gib: f64);
+    }
+    let id = std::ffi::CString::new(id).unwrap();
+    let name = std::ffi::CString::new(name.replace('\0', "")).unwrap();
+    // The bridge copies both strings before requesting permission.
+    unsafe {
+        fp_ram_notify(
+            id.as_ptr(),
+            name.as_ptr(),
+            bytes as f64 / (1u64 << 30) as f64,
+        )
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn fp_ram_open(raw: *const c_char) {
+    let Some(app) = APP.get() else { return };
+    let id = CStr::from_ptr(raw).to_string_lossy();
+    if let Some(tab) = Tab::get(app, &id) {
+        let _ = app.show();
+        crate::desktop::activate();
+        let _ = strip::select(&tab);
+        let _ = tab.window().set_focus();
+    }
+}
+
+#[test]
+fn notification_kinds() {
+    extern "C" {
+        fn fp_check_notification_kinds() -> bool;
+    }
+    assert!(unsafe { fp_check_notification_kinds() });
+}
+
 fn regular(app: &AppHandle) -> Option<Tab> {
     Tab::all(app)
         .into_iter()

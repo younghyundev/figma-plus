@@ -31,6 +31,7 @@ extern "C" {
         alias: *const c_char,
         icon: *const c_char,
         ram: *const c_char,
+        warning: u8,
         active: i32,
     );
     fn fp_remove(window: *mut c_void, id: *const c_char);
@@ -440,6 +441,7 @@ pub fn update(w: &Tab, ram: Option<&str>) {
             alias.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             icon.as_ptr(),
             ram.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
+            crate::ram_warning::highlight(w),
             w.selected().into(),
         )
     }

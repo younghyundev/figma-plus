@@ -22,6 +22,7 @@ mod notify;
 mod picker;
 mod policy;
 mod preload;
+mod ram_warning;
 mod session;
 mod tabs;
 mod titled_link;
@@ -226,6 +227,7 @@ fn main() {
         .manage(strip::State::default())
         .on_web_content_process_terminate(Tab::terminated)
         .manage(tab::Registry::default())
+        .manage(ram_warning::State::default())
         .manage(policy::State::default())
         .manage(preload::State::default())
         .menu(tabs::menu)
@@ -416,6 +418,7 @@ fn main() {
             }
             if !probe {
                 let dir = app.path().app_local_data_dir()?;
+                ram_warning::restore(&handle, &dir)?;
                 policy::history::restore(
                     &app.state::<policy::State>(),
                     &dir.join("closed.txt"),

@@ -13,6 +13,33 @@ extern const char *fp_notify_script(void);
 static NSString *const page=@"https://www.figma.com/robots.txt";
 static NSMenuItem *toggle, *line;
 static NSDictionary *labels;
+static NSString *ramSession;
+extern void fp_ram_open(const char *);
+
+static BOOL ramWarning(NSDictionary *info) {
+    return [info[@"kind"] isEqual:@"ram"];
+}
+
+bool fp_check_notification_kinds(void) {
+    return ramWarning(@{@"kind":@"ram",@"tab":@"tab-1"}) &&
+        !ramWarning(@{@"openUrl":@"https://www.figma.com/"}) && !ramWarning(@{});
+}
+
+void fp_ram_notify(const char *key,const char *name,double gib) {
+    if (!ramSession) return;
+    UNMutableNotificationContent *content=[UNMutableNotificationContent new];
+    content.title=text(@"RAM Warning",@"RAM 경고");
+    content.body=[NSString stringWithFormat:text(@"%@ is using %.2f GiB of RAM.",@"%@ · RAM %.2f GiB 사용 중"),@(name),gib];
+    content.userInfo=@{@"kind":@"ram",@"tab":@(key),@"session":ramSession};
+    UNUserNotificationCenter *center=UNUserNotificationCenter.currentNotificationCenter;
+    [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert|UNAuthorizationOptionBadge
+        completionHandler:^(BOOL granted,NSError *error){
+            if (!granted || error) return;
+            UNNotificationRequest *request=[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+                content:content trigger:nil];
+            [center addNotificationRequest:request withCompletionHandler:nil];
+        }];
+}
 
 static BOOL official(void) {
     return [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.figma.Desktop"].count>0;
@@ -193,13 +220,20 @@ static void status(NSString *key) {
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center willPresentNotification:(UNNotification *)notification
     withCompletionHandler:(void (^)(UNNotificationPresentationOptions))done {
-    done(official() ? 0 : UNNotificationPresentationOptionBanner|UNNotificationPresentationOptionList);
+    done(!ramWarning(notification.request.content.userInfo) && official() ? 0 : UNNotificationPresentationOptionBanner|UNNotificationPresentationOptionList);
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
     withCompletionHandler:(void (^)(void))done {
     dispatch_async(dispatch_get_main_queue(),^{
         if ([response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier]) {
+            NSDictionary *info=response.notification.request.content.userInfo;
+            if (ramWarning(info)) {
+                if ([ramSession isEqual:info[@"session"]] && valid(info[@"tab"],128))
+                    fp_ram_open([info[@"tab"] UTF8String]);
+                done();
+                return;
+            }
             [NSApp activateIgnoringOtherApps:YES];
             NSString *url=response.notification.request.content.userInfo[@"openUrl"];
             if (valid(url,8192) && url.length) fp_notify_link(url.UTF8String,true);
@@ -226,8 +260,10 @@ void fp_install_notifications(NSMenu *menu, BOOL isolated) {
     line=[menu insertItemWithTitle:@"" action:NULL keyEquivalent:@"" atIndex:4];
     line.enabled=NO;
     [menu insertItem:NSMenuItem.separatorItem atIndex:5];
-    if (!isolated && NSBundle.mainBundle.bundleIdentifier)
+    if (!isolated && NSBundle.mainBundle.bundleIdentifier) {
+        ramSession=NSUUID.UUID.UUIDString;
         UNUserNotificationCenter.currentNotificationCenter.delegate=client;
+    }
     if (!isolated && fp_notify_enabled()) [client configure:YES];
     else status(@"off");
 }

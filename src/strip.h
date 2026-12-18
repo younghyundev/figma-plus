@@ -23,7 +23,7 @@ NSColor *fpPalette(NSInteger index, NSInteger shade);
 - (void)update:(NSString *)key title:(NSString *)title icon:(NSString *)symbol
            ram:(NSString *)ram active:(BOOL)active;
 - (void)update:(NSString *)key title:(NSString *)title alias:(NSString *)alias icon:(NSString *)symbol
-           ram:(NSString *)ram active:(BOOL)active;
+           ram:(NSString *)ram warning:(NSInteger)warning active:(BOOL)active;
 - (void)remove:(NSString *)key;
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured;
 @end
@@ -35,6 +35,7 @@ void fp_register_strip(FPStrip *strip);
 @property(copy) NSString *groupID,*name,*firstKey;
 @property NSInteger color;
 @property BOOL expanded,dragging,activeGroup;
+- (NSColor *)bandOverlay;
 - (CGFloat)labelWidth;
 - (void)editGroup;
 - (void)selectionChanged;

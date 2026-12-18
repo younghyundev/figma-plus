@@ -38,6 +38,9 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ("sleep", "Sleep Inactive Files Tabs"),
     ] {
         tabs.append(&MenuItem::with_id(app, id, title, true, None::<&str>)?)?;
+        if id == "budget" {
+            tabs.append(&crate::ram_warning::menu(app)?)?;
+        }
     }
     for i in 1..=9 {
         tabs.append(&MenuItem::with_id(
@@ -118,6 +121,9 @@ pub fn share_link(mut url: Url, browser: bool) -> Option<Url> {
 }
 
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    if let Some(value) = id.strip_prefix("ram-warning-") {
+        return crate::ram_warning::choose(app, value);
+    }
     if id == "new-window" {
         return strip::new_window(app, false).map(drop);
     }
