@@ -428,7 +428,7 @@ fn main() {
                         .unwrap_or(0);
             }
             let windows = if let Some(url) = explicit {
-                vec![session::Window { groups: Default::default(), frame: None, tabs: vec![(url, false)] }]
+                vec![session::Window { colors: Default::default(), groups: Default::default(), frame: None, tabs: vec![(url, false)] }]
             } else if probe {
                 vec![]
             } else {
@@ -443,7 +443,7 @@ fn main() {
                 urls.push((Url::parse(HOME)?, false))
             }
             let (url, pinned) = urls.remove(0);
-            let first = if !probe && !pinned && !saved.groups.contains_key(&0) && url.as_str() == HOME {
+            let first = if !probe && !pinned && !saved.colors.contains_key(&0) && !saved.groups.contains_key(&0) && url.as_str() == HOME {
                 show_home(&handle.get_window("workspace").unwrap(), false)?
             } else {
                 open(&handle, url, probe, false)?
@@ -452,7 +452,7 @@ fn main() {
                 policy::pin(&first, true)
             }
             tabs::restore(&first, urls, windows.collect(), false)?;
-            strip::groups::restore(&first.window(), saved.groups);
+            strip::groups::restore(&first.window(), saved.groups, saved.colors);
             if strip::groups::membership(&first).is_some_and(|s| !s.expanded) {
                 strip::select(&first)?;
             }

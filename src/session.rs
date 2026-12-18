@@ -80,6 +80,7 @@ impl Frame {
 pub struct Window {
     pub frame: Option<Frame>,
     pub tabs: Vec<(Url, bool)>,
+    pub colors: std::collections::BTreeMap<usize, usize>,
     pub groups: std::collections::BTreeMap<usize, TabGroup>,
 }
 
@@ -117,6 +118,9 @@ pub fn encode(windows: &[Window]) -> String {
             } else {
                 String::new()
             };
+            if let Some(&color) = window.colors.get(&i) {
+                lines.push(format!("+{}", COLORS[color]));
+            }
             lines.push(prefix + &document(url).unwrap_or_else(|| HOME.into()));
         }
     }
@@ -169,7 +173,9 @@ pub fn parse(data: &str) -> Vec<Window> {
     let mut current = Window::default();
     let mut valid = true;
     let mut count = 0;
+    let mut pending_color = None;
     for line in data.lines() {
+        let color = pending_color.take();
         if line.starts_with('#') {
             if !current.tabs.is_empty() {
                 windows.push(std::mem::take(&mut current));
@@ -179,6 +185,10 @@ pub fn parse(data: &str) -> Vec<Window> {
             continue;
         }
         if !valid {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('+') {
+            pending_color = COLORS.iter().position(|&c| c == name);
             continue;
         }
         let ordinal = current
@@ -216,6 +226,9 @@ pub fn parse(data: &str) -> Vec<Window> {
             } else {
                 current.groups.insert(i, s);
             }
+        }
+        if let Some(c) = color {
+            current.colors.insert(current.tabs.len(), c);
         }
         current.tabs.push((url, pinned));
         count += 1;
@@ -362,6 +375,49 @@ mod window_tests {
         assert!(!visible(i32::MAX, i32::MIN));
         assert!(Frame { x: -1400, ..screen }.visible_on(Frame { x: -1440, ..screen }));
     }
+}
+
+#[test]
+fn tab_colors_round_trip_with_pins_and_groups() {
+    let doc = "https://www.figma.com/design/Example";
+    let group = "@0123456789abcdef0123456789abcdef green 1 41 https://www.figma.com/board/B";
+    let legacy = format!("* {HOME}\n{group}\n{doc}");
+    let mut windows = parse(&legacy);
+    assert!(windows[0].colors.is_empty());
+    assert_eq!(windows[0].groups.len(), 1);
+    windows[0].colors.extend([(0, 0), (1, 7), (2, 4)]);
+    let text = encode(&windows);
+    assert_eq!(
+        text,
+        format!("+red\n* {HOME}\n+grey\n{group}\n+blue\n{doc}")
+    );
+    assert_eq!(parse(&text), windows);
+    let mut old_lines = Vec::new();
+    for line in text.lines() {
+        if line.starts_with('+') {
+            assert!(Url::parse(line).is_err());
+        } else {
+            old_lines.push(line);
+        }
+    }
+    assert_eq!(old_lines.join("\n"), legacy);
+    windows[0].colors.remove(&1);
+    assert_eq!(parse(&text.replace("+grey", "+unknown")), windows);
+}
+
+#[test]
+fn tab_colors_expire_on_rejection_and_window_boundaries() {
+    let doc = "https://www.figma.com/design/A";
+    let header = "# window 0 0 900 600";
+    let text = format!(
+        "+red\nbad\n{doc}\n+blue\n{doc}\n{HOME}\n+green\n{header}\n{HOME}\n\
+         # invalid\n+red\n{doc}\n{header}\n{HOME}\n+blue\n{HOME}"
+    );
+    let windows = parse(&text);
+    assert_eq!(windows.len(), 3);
+    assert!(windows[0].colors.is_empty());
+    assert!(windows[1].colors.is_empty());
+    assert_eq!(windows[2].colors, [(1, 4)].into());
 }
 
 #[test]

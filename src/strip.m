@@ -76,11 +76,13 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(copy) NSString *symbol;
 @property(copy) NSString *ram;
 @property(strong) FPGroupHeader *group;
+@property NSInteger tintIndex;
 @property BOOL selectedTab;
 @property(nonatomic) BOOL hovering;
 @property(strong) NSButton *closeButton;
 @property(strong) NSTrackingArea *tracking;
 @end
+#import "tab_color.h"
 @implementation FPCell
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)updateTrackingAreas {
@@ -114,25 +116,15 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 }
 - (void)drawRect:(NSRect)dirty {
     CGFloat width=NSWidth(self.bounds);
-    if (self.group) {
-        NSBezierPath *chip=[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2,7,width-4,24) xRadius:5 yRadius:5];
-        if (self.selectedTab || self.hovering) {
-            [(self.selectedTab ? gray(255,44) : [NSColor.labelColor colorWithAlphaComponent:.08]) setFill];
-            [chip fill];
-            [[NSColor.labelColor colorWithAlphaComponent:.14] setStroke]; [chip stroke];
-        }
-    } else {
-    fill(self.bounds,self.selectedTab ? gray(255,44) : self.hovering ? gray(230,55) : gray(240,30));
-    separator(width-1);
-    if (!self.selectedTab) fill(NSMakeRect(0,37,width,1),gray(219,64));
-    }
+    drawTabBackground(self);
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.lineBreakMode=NSLineBreakByTruncatingTail;
-    NSColor *ink=self.selectedTab || self.hovering ? NSColor.labelColor : NSColor.secondaryLabelColor;
+    NSColor *ink=self.tintIndex ? self.closeButton.contentTintColor :
+        (self.selectedTab || self.hovering ? NSColor.labelColor : NSColor.secondaryLabelColor);
     NSDictionary *font=@{NSFontAttributeName:[NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
                          NSForegroundColorAttributeName:ink, NSParagraphStyleAttributeName:style};
     NSDictionary *small=@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
-                           NSForegroundColorAttributeName:NSColor.secondaryLabelColor};
+                           NSForegroundColorAttributeName:self.tintIndex ? ink : NSColor.secondaryLabelColor};
     NSDictionary *colors=@{@"◆":NSColor.systemBlueColor,@"✳":NSColor.systemPurpleColor,@"▤":NSColor.systemOrangeColor};
     NSString *icon=self.symbol.length ? self.symbol : @"▱";
     [icon drawAtPoint:NSMakePoint(8,10) withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:14],
@@ -481,11 +473,12 @@ enum { FPFigma=4 };
             [self add:sub text:h.name command:[NSString stringWithFormat:@"group/add/%@/%@",tab.key,h.groupID]];
         }
     }
+    addTabColors(self,menu,tab);
     if (flags & FPShare) [self add:menu text:localized(@"Open in Browser",@"브라우저에서 열기")
         command:[@"browser/" stringByAppendingString:tab.key]];
     if (flags & FPFigma) [self add:menu text:localized(@"Open in Figma App",@"Figma 앱에서 열기")
         command:[@"figma/" stringByAppendingString:tab.key]];
-    if (!pinned || (flags & (FPShare|FPLive))) [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:NSMenuItem.separatorItem];
     [self add:menu text:localized(@"Close Other Tabs",@"다른 탭 닫기") command:[@"others/" stringByAppendingString:tab.key]];
     [self add:menu text:localized(@"Close All Tabs",@"모든 탭 닫기") command:@"close-all"];
     return menu;
@@ -588,7 +581,7 @@ enum { FPFigma=4 };
     }
     if (![expected containsObject:@"join"]) return NO;
     [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"reload",
-        @"-",@"add-group",@"browser",@"-",@"others",@"close-all"]];
+        @"-",@"add-group",@"tab-color",@"browser",@"-",@"others",@"close-all"]];
     if (self.flags && (self.flags(tab.key.UTF8String) & FPFigma))
         [expected insertObject:@"figma" atIndex:[expected indexOfObject:@"browser"]+1];
     NSMenu *sub=[menu itemAtIndex:[expected indexOfObject:@"add-group"]].submenu;
@@ -683,7 +676,10 @@ enum { FPFigma=4 };
     for (NSString *line in [data componentsSeparatedByString:@"\n"]) {
         if (!line.length) continue;
         NSArray<NSString *> *parts=[line componentsSeparatedByString:@" "];
-        FPCell *cell=[self lookup:parts.firstObject];
+        NSArray *keyParts=[parts.firstObject componentsSeparatedByString:@":"];
+        FPCell *cell=[self lookup:keyParts.firstObject];
+        cell.tintIndex=keyParts.count>1 ? [keyParts.lastObject integerValue] : 0;
+        cell.closeButton.contentTintColor=cell.tintIndex ? tabInk() : NSColor.labelColor;
         if (!cell) continue;
         [order addObject:cell];
         FPGroupHeader *h=nil;
