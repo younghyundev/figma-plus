@@ -4,7 +4,7 @@ use objc2::{msg_send, runtime::AnyObject, sel};
 use objc2_app_kit::NSAlert;
 use objc2_foundation::{MainThreadMarker, NSString};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         atomic::{AtomicI32, Ordering},
         Arc,
@@ -71,26 +71,60 @@ fn update_label(w: &Tab, bytes: Option<u64>) {
     crate::desktop::update(w, Some(&ram_text(bytes)));
 }
 
-fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool) {
+fn reading(w: &Tab, seen: &mut HashMap<i32, Option<u64>>) -> (Option<u64>, bool, Option<i32>) {
     let Some(pid) = renderer(w) else {
-        return (None, false);
+        return (None, false, None);
     };
     let shared = seen.contains_key(&pid);
-    (*seen.entry(pid).or_insert_with(|| footprint(pid)), shared)
+    (
+        *seen.entry(pid).or_insert_with(|| footprint(pid)),
+        shared,
+        Some(pid),
+    )
+}
+
+#[derive(Default)]
+struct Measurements {
+    seen: HashMap<i32, Option<u64>>,
+    readings: Vec<crate::memory_history::Reading>,
+    shared: HashSet<i32>,
+}
+
+impl Measurements {
+    fn measure(&mut self, w: &Tab, title: Option<String>) -> (Option<u64>, bool) {
+        let (bytes, shared, pid) = reading(w, &mut self.seen);
+        if let Some(pid) = pid {
+            if shared {
+                self.shared.insert(pid);
+            }
+            if let Some(title) = title {
+                if let Ok(url) = w.url() {
+                    self.readings.push((url, title, pid, bytes));
+                }
+            }
+        }
+        (bytes, shared)
+    }
+
+    fn finish(self) -> HashMap<i32, Option<u64>> {
+        crate::memory_history::record(self.readings, &self.shared);
+        self.seen
+    }
 }
 
 pub fn refresh(app: &AppHandle) -> u64 {
-    let mut seen = HashMap::new();
+    let mut measurements = Measurements::default();
     for w in Tab::all(app) {
         if w.sleeping() || w.crashed() {
             continue;
         }
-        let (bytes, _) = reading(&w, &mut seen);
+        let (bytes, _) = measurements.measure(&w, Some(w.title().unwrap_or_default()));
         update_label(&w, bytes);
     }
     if let Some(page) = crate::preload::parked(app) {
-        reading(&page, &mut seen);
+        measurements.measure(&page, None);
     }
+    let seen = measurements.finish();
     if app.state::<crate::policy::State>().lock().unwrap().status {
         let total = seen.values().flatten().copied().reduce(|a, b| a + b);
         crate::picker::status(Some(&ram_text(total)));
@@ -107,15 +141,11 @@ pub struct Sample {
 pub fn sample(app: &AppHandle) -> Sample {
     let mut windows: Vec<_> = Tab::all(app);
     windows.sort_by_key(|w| w.label().to_string());
-    let mut seen = HashMap::new();
+    let mut measurements = Measurements::default();
     let mut rows = vec![];
     for w in windows {
-        let name = w
-            .title()
-            .unwrap_or_default()
-            .chars()
-            .take(35)
-            .collect::<String>();
+        let title = w.title().unwrap_or_default();
+        let name = title.chars().take(35).collect::<String>();
         if w.crashed() {
             rows.push(format!("⚠  ·  {name}"));
             continue;
@@ -124,7 +154,7 @@ pub fn sample(app: &AppHandle) -> Sample {
             rows.push(format!("Deep sleep  ·  {name}"));
             continue;
         }
-        let (bytes, shared) = reading(&w, &mut seen);
+        let (bytes, shared) = measurements.measure(&w, Some(title));
         update_label(&w, bytes);
         let value = match bytes {
             Some(_) if shared => format!("{} (shared)", ram_text(bytes)),
@@ -134,7 +164,7 @@ pub fn sample(app: &AppHandle) -> Sample {
         rows.push(format!("{value}  ·  {name}"));
     }
     if let Some(page) = crate::preload::parked(app) {
-        let (bytes, shared) = reading(&page, &mut seen);
+        let (bytes, shared) = measurements.measure(&page, None);
         let suffix = if shared { " (shared)" } else { "" };
         rows.push(format!(
             "{}{}  ·  New file (preloaded)",
@@ -142,6 +172,11 @@ pub fn sample(app: &AppHandle) -> Sample {
             suffix
         ));
     }
+    finish_sample(measurements, rows)
+}
+
+fn finish_sample(measurements: Measurements, rows: Vec<String>) -> Sample {
+    let seen = measurements.finish();
     Sample {
         bytes: seen.values().flatten().sum(),
         count: seen.values().flatten().count(),
@@ -165,13 +200,30 @@ pub fn show(app: &AppHandle, budget: u64) {
         "{} processes · Soft limit: {limit}\n\n{}\n\nShared processes count once. Excludes GPU, networking and unavailable readings.",
         sample.count, sample.rows.join("\n")
     );
-    if alert(&heading, &body, &["OK", "Review Inactive Tabs…"]) == 1 {
-        crate::policy::review::show(app);
+    match alert(&heading, &body, &crate::memory_history::buttons()) {
+        1 => crate::policy::review::show(app),
+        2 => crate::memory_history::show(app),
+        _ => {}
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shortcut_records_before_showing_alert() {
+        let url = crate::Url::parse("https://www.figma.com/design/A").unwrap();
+        for bytes in [20, 20] {
+            super::finish_sample(
+                super::Measurements {
+                    readings: vec![(url.clone(), "A".into(), 1, Some(bytes))],
+                    ..Default::default()
+                },
+                vec![],
+            );
+        }
+        crate::memory_history::assert_shortcut_history();
+    }
+
     #[test]
     fn tab_ram_uses_the_same_units_as_the_panel() {
         assert_eq!(super::ram_text(Some(320 << 20)), "320 MiB");

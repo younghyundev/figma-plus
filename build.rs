@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/unsaved.m");
     println!("cargo:rerun-if-changed=src/node_link.m");
     println!("cargo:rerun-if-changed=src/handler.m");
+    println!("cargo:rerun-if-changed=src/memory_window.m");
     println!("cargo:rerun-if-changed=src/native.m");
     println!("cargo:rerun-if-changed=src/desktop.m");
     println!("cargo:rerun-if-changed=src/tab_color.h");
@@ -29,6 +30,7 @@ fn main() {
         .file("src/groups.m")
         .file("src/refresh.m")
         .file("src/native.m")
+        .file("src/memory_window.m")
         .file("src/handler.m")
         .file("src/desktop.m")
         .file("src/export/webp.m")
