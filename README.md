@@ -23,6 +23,12 @@ The title bar also lets you search tabs, open a copied link and create a new Fil
 
 Rust manages the session and tab actions. AppKit draws the desktop controls. WKWebView still runs the Figma editor and cloud file browser.
 
+## Experimental Figma notifications
+
+Choose **figma-plus → Receive Figma Notifications (Experimental)** and allow macOS notifications. This setting is off by default. The next menu item shows the connection status. An unread notification adds a dot to the Dock icon. Click a notification to open its link.
+
+The connection uses your regular Figma login session and pauses while the official Figma app is running or only private windows are open. Figma can change its private notification channel at any time. figma-plus keeps recent notification IDs in memory and saves no notification history to disk. macOS may retain delivered notifications in Notification Center.
+
 ## Updates and troubleshooting
 
 Choose **figma-plus → Check for Updates…** to check manually. At launch and every three hours, figma-plus sends one anonymous GET request to the [public Gist](https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json). It sends no cookies, account details, device ID or installed version. The app compares versions locally. Automatic checks show no alerts. If you’re using 0.15.0 or earlier, install the next version manually once.

@@ -63,12 +63,28 @@ pub fn find(app: &AppHandle) -> tauri::Result<()> {
 }
 
 pub fn existing(app: &AppHandle, url: &Url) -> Option<Tab> {
+    existing_where(app, url, Search::All)
+}
+
+pub enum Search {
+    All,
+    Regular,
+}
+
+impl Search {
+    fn includes(&self, private: bool) -> bool {
+        matches!(self, Self::All) || !private
+    }
+}
+
+pub fn existing_where(app: &AppHandle, url: &Url, scope: Search) -> Option<Tab> {
     let key = session::identity(url)?;
     Tab::all(app)
         .into_iter()
         // WKWebView can report the provisional destination while Home is
         // deciding whether to allow a navigation. Home is never an editor.
         .filter(|w| !strip::is_home(w.label()))
+        .filter(|w| scope.includes(w.private()))
         .find(|w| address(w).and_then(|u| session::identity(&u)).as_ref() == Some(&key))
 }
 
@@ -80,4 +96,13 @@ pub fn smoke() {
     status(Some("128 MiB"));
     status(None);
     eprintln!("Native Korean tab search OK");
+}
+
+#[test]
+fn notification_search_skips_private_matches() {
+    let matches = [true, false];
+    let first = |scope: Search| matches.iter().position(|&private| scope.includes(private));
+    assert_eq!(first(Search::Regular), Some(1));
+    assert_eq!(first(Search::All), Some(0));
+    assert!(!Search::Regular.includes(true));
 }

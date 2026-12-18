@@ -177,6 +177,7 @@ fn controls_failure(code: i32) -> String {
         52 => "unexpected scale shortcut for x",
         53 => "webview refused first responder",
         54 => "active webview window is not key",
+        55 => "notification menu, default state or hidden webview",
         100..=179 | 200..=239 => {
             let step = ((code % 100) / 10) as usize;
             let key = if code >= 200 {
