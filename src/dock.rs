@@ -74,6 +74,7 @@ fn rows(model: &Model, order: &[&str], recent: &[policy::Closed], ko: bool) -> V
                 });
             }
             previous = set.map(|s| s.id.as_str());
+            let display;
             let title = if is_home(id) {
                 if ko {
                     "홈"
@@ -81,7 +82,8 @@ fn rows(model: &Model, order: &[&str], recent: &[policy::Closed], ko: bool) -> V
                     "Home"
                 }
             } else {
-                model.titles.get(id).map_or("figma-plus", String::as_str)
+                display = model.display_title(id);
+                &display
             };
             tabs.push(Row {
                 title: short(title),
@@ -238,6 +240,23 @@ mod tests {
         m.titles.insert("a".into(), "문".repeat(61));
         m.titles.insert("b".into(), "B".into());
         m
+    }
+
+    #[test]
+    fn aliases_are_local_to_open_rows() {
+        let mut m = fixture();
+        m.set_alias("pin", "local");
+        let recent = policy::Closed {
+            id: "pin".into(),
+            title: m.titles["pin"].clone(),
+            url: crate::Url::parse(crate::HOME).unwrap(),
+            group: None,
+            color: None,
+            rest: None,
+        };
+        let menu = rows(&m, &[], &[recent], false);
+        assert_eq!(menu[1].title, "★ local");
+        assert_eq!(menu.last().unwrap().children[0].title, "★ Pin");
     }
 
     #[test]

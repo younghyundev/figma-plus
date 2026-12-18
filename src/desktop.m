@@ -284,10 +284,11 @@ void fp_defer_wake(void *raw,const char *key) {
     }];
 }
 
-void fp_update(void *raw,const char *idStr,const char *title,const char *icon,const char *ram,int active){
+void fp_update(void *raw,const char *idStr,const char *title,const char *alias,const char *icon,const char *ram,int active){
     FPDesktop *d=controller(raw);
     NSString *key=[NSString stringWithUTF8String:idStr];
-    [d.strip update:key title:[NSString stringWithUTF8String:title] icon:[NSString stringWithUTF8String:icon]
+    [d.strip update:key title:[NSString stringWithUTF8String:title]
+               alias:alias ? [NSString stringWithUTF8String:alias] : nil icon:[NSString stringWithUTF8String:icon]
                  ram:ram ? [NSString stringWithUTF8String:ram] : nil active:active];
 }
 void fp_groups(void *raw,const char *data,const char *focus) {

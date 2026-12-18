@@ -28,6 +28,7 @@ extern "C" {
         window: *mut c_void,
         id: *const c_char,
         name: *const c_char,
+        alias: *const c_char,
         icon: *const c_char,
         ram: *const c_char,
         active: i32,
@@ -243,6 +244,14 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let host = w.window();
     let menu_tab =
         |label: &str| Tab::get(app, label).filter(|tab| strip::in_menu_window(host.label(), tab));
+    if let Some(command) = cmd.strip_prefix("alias/") {
+        if let Some((id, input)) = command.split_once('/') {
+            if let Some(tab) = menu_tab(id) {
+                strip::alias::apply(&tab, input);
+            }
+        }
+        return Ok(());
+    }
     if let Some(group) = cmd.strip_prefix("group/") {
         return strip::groups::command(w, group);
     }
@@ -411,7 +420,9 @@ pub fn update(w: &Tab, ram: Option<&str>) {
         return;
     };
     let id = CString::new(w.label()).unwrap();
-    let title = CString::new(w.title().unwrap_or_default().replace('\0', "")).unwrap();
+    let (title, alias) = strip::alias::captions(w);
+    let alias = alias.map(|name| CString::new(name).unwrap());
+    let title = CString::new(title.replace('\0', "")).unwrap();
     let icon = CString::new(picker::symbol(w)).unwrap();
     let ram = if w.crashed() {
         Some("⚠")
@@ -426,6 +437,7 @@ pub fn update(w: &Tab, ram: Option<&str>) {
             raw,
             id.as_ptr(),
             title.as_ptr(),
+            alias.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             icon.as_ptr(),
             ram.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
             w.selected().into(),
