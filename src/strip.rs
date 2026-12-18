@@ -10,6 +10,7 @@ pub struct Model {
     pub persist: bool,
     focused: String,
     groups: std::collections::BTreeMap<String, Group>,
+    colors: HashMap<String, usize>,
     titles: HashMap<String, String>,
 }
 #[derive(Default, Clone)]
@@ -193,6 +194,7 @@ impl Model {
         let removed = self.groups.remove(id).unwrap_or_default().order;
         for key in &removed {
             self.titles.remove(key);
+            self.colors.remove(key);
         }
         if self.focused == id {
             self.focused = self.groups.keys().next().cloned().unwrap_or_default();
@@ -395,6 +397,7 @@ pub(crate) fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
         .unwrap()
         .forget_member(w.label());
     model.titles.remove(w.label());
+    model.colors.remove(w.label());
     drop(model);
     desktop::remove(&host, w.label());
     groups::sync(&host, "");

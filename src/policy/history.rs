@@ -33,14 +33,17 @@ fn group_title(name: &str, n: usize, ko: bool) -> String {
         format!("{name} ({n} tabs)")
     }
 }
-pub fn record(app: &AppHandle, set: &strip::groups::TabGroup, urls: Vec<Url>) {
+pub fn record(app: &AppHandle, set: &strip::groups::TabGroup, urls: Vec<(Url, Option<usize>)>) {
     let n = urls.len();
     let mut urls = urls.into_iter();
-    let Some(url) = urls.next() else { return };
+    let Some((url, color)) = urls.next() else {
+        return;
+    };
     app.state::<State>().lock().unwrap().push(Closed {
         id: format!("group-{}", set.id),
         title: group_title(&set.name, n, crate::desktop::korean()),
         url,
+        color,
         group: Some(set.clone()),
         rest: Some(urls.collect()),
     });
@@ -71,7 +74,7 @@ pub fn restore(state: &State, path: &Path, korean: bool) {
                 for field in fields {
                     let next = field?;
                     if members.len() < session::LIMIT && members.insert(identity(&next)) {
-                        rest.push(next);
+                        rest.push((next, None));
                     }
                 }
                 let title = group_title(
@@ -93,6 +96,7 @@ pub fn restore(state: &State, path: &Path, korean: bool) {
             url,
             title,
             rest,
+            color: None,
             group: None,
         })
         .collect();
@@ -109,7 +113,7 @@ fn addresses(policy: &Policy) -> String {
         }
         data.push_str(item.url.as_str());
         if let Some(rest) = &item.rest {
-            for url in rest {
+            for (url, _) in rest {
                 data.push('\t');
                 data.push_str(url.as_str());
             }
@@ -165,6 +169,7 @@ mod tests {
                 id: i.to_string(),
                 title: "Secret".into(),
                 rest: None,
+                color: None,
                 group: None,
                 url: reopen_url(url, false).unwrap(),
             });
@@ -239,7 +244,8 @@ fn group_occupies_one_slot_and_only_addresses_persist() {
             title: group_title(&group.name, 2, false),
             url: Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
             group: Some(group.clone()),
-            rest: Some(vec![Url::parse(HOME).unwrap()]),
+            color: Some(4),
+            rest: Some(vec![(Url::parse(HOME).unwrap(), Some(3))]),
         });
     }
     snapshot(&state, &path);
@@ -254,6 +260,8 @@ fn group_occupies_one_slot_and_only_addresses_persist() {
     assert_eq!(p.closed.len(), LIMIT);
     assert_eq!(p.closed[0].title, "탭 그룹(2개 탭)");
     assert!(p.closed[0].group.is_none());
+    assert_eq!(p.closed[0].color, None);
+    assert_eq!(p.closed[0].rest.as_ref().unwrap()[0].1, None);
     fs::remove_file(path).unwrap();
 }
 

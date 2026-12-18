@@ -5,7 +5,11 @@ extern void fp_activate(void);
 static NSString *label(NSString *en,NSString *ko) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
 }
-static NSColor *palette(NSInteger index,NSInteger shade) {
+NSArray<NSString *> *fpColorNames(void) {
+    return @[label(@"Red",@"레드"),label(@"Persimmon",@"감색"),label(@"Yellow",@"노랑"),
+        label(@"Green",@"그린"),label(@"Blue",@"블루"),label(@"Purple",@"보라색"),label(@"Pink",@"핑크"),label(@"Grey",@"회색")];
+}
+NSColor *fpPalette(NSInteger index,NSInteger shade) {
     static const unsigned colors[][3]={
         {0xf8e5e2,0x60332a,0xeba99d},{0xf8e9e2,0x603a2a,0xebb49d},
         {0xfdeece,0x5c4100,0xe8cd7d},{0xdaecdf,0x476656,0x9fc1aa},
@@ -57,7 +61,7 @@ static NSDictionary *attributes(void) {
 @end
 @implementation FPSwatch
 - (void)drawRect:(NSRect)dirty {
-    [palette(self.tag,2) setFill];
+    [fpPalette(self.tag,2) setFill];
     [[NSBezierPath bezierPathWithOvalInRect:NSInsetRect(self.bounds,2,2)] fill];
     if (self.hovering || self.state==NSControlStateValueOn) {
         [(self.state==NSControlStateValueOn ? NSColor.controlAccentColor : NSColor.labelColor) setStroke];
@@ -89,7 +93,7 @@ static NSDictionary *attributes(void) {
         [[NSColor colorWithWhite:(dark ? 56 : 245)/255. alpha:1] setFill];
         NSRectFill(self.bounds);
     }
-    [palette(self.color,dark) setFill];
+    [fpPalette(self.color,dark) setFill];
     NSColor *border=[NSColor.labelColor colorWithAlphaComponent:.14];
     if (self.expanded) {
         NSRectFill(self.bounds);
@@ -267,8 +271,7 @@ static NSDictionary *attributes(void) {
     caption.font=field.font;
     caption.frame=NSMakeRect(12,92,184,20);
     [panel addSubview:caption];
-    NSArray *names=@[label(@"Red",@"레드"),label(@"Persimmon",@"감색"),label(@"Yellow",@"노랑"),
-        label(@"Green",@"그린"),label(@"Blue",@"블루"),label(@"Purple",@"보라색"),label(@"Pink",@"핑크"),label(@"Grey",@"회색")];
+    NSArray *names=fpColorNames();
     for (NSInteger i=0;i<8;i++) {
         FPSwatch *b=[[FPSwatch alloc] initWithFrame:NSMakeRect(12+i*16,70,16,16)];
         b.bordered=NO; b.tag=i; b.target=self; b.action=@selector(choose:);

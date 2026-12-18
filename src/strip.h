@@ -1,5 +1,8 @@
 #import <AppKit/AppKit.h>
 
+NSArray<NSString *> *fpColorNames(void);
+NSColor *fpPalette(NSInteger index, NSInteger shade);
+
 @class FPStrip;
 @interface FPStripButton : NSButton
 @property(weak) FPStrip *strip;

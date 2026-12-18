@@ -143,6 +143,34 @@ fn edit<R>(host: &tauri::Window, change: impl FnOnce(&mut Group) -> R) -> R {
     change(m.groups.get_mut(host.label()).unwrap())
 }
 
+impl Group {
+    fn color_targets<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a String> {
+        self.order
+            .iter()
+            .filter(move |k| !is_home(k) && (k.as_str() == key || self.selection.contains(*k)))
+    }
+}
+
+impl Model {
+    fn set_color(&mut self, key: &str, color: Option<usize>) {
+        if let Some(c) = color {
+            self.colors.insert(key.into(), c);
+        } else {
+            self.colors.remove(key);
+        }
+    }
+}
+
+pub fn tab_color(tab: &Tab) -> Option<usize> {
+    tab.app_handle()
+        .state::<State>()
+        .lock()
+        .unwrap()
+        .colors
+        .get(tab.label())
+        .copied()
+}
+
 pub fn membership(tab: &Tab) -> Option<TabGroup> {
     group(tab.app_handle(), tab.window().label())
         .of(tab.label())
@@ -160,8 +188,13 @@ fn render(host: &tauri::Window, focus: &str, g: &Group) {
     // Flags: bit 0 expands the group, bit 1 marks a selected member.
     // Labels and ids are generated ASCII. The name is the final field.
     let mut data = String::new();
+    let state = host.state::<State>();
+    let model = state.lock().unwrap();
     for key in g.order.iter().filter(|k| !is_home(k)) {
         data.push_str(key);
+        if let Some(color) = model.colors.get(key) {
+            data.push_str(&format!(":{}", color + 1));
+        }
         if let Some(s) = g.of(key) {
             data.push_str(&format!(
                 " {} {} {} {}",
@@ -173,6 +206,7 @@ fn render(host: &tauri::Window, focus: &str, g: &Group) {
         }
         data.push('\n');
     }
+    drop(model);
     let data = CString::new(data).unwrap();
     let focus = CString::new(focus).unwrap();
     unsafe { fp_groups(raw, data.as_ptr(), focus.as_ptr()) }
@@ -180,6 +214,16 @@ fn render(host: &tauri::Window, focus: &str, g: &Group) {
 pub fn pins(host: &tauri::Window) {
     let current = group(host.app_handle(), host.label());
     if current.sets.is_empty() && current.selection.is_empty() {
+        if host
+            .state::<State>()
+            .lock()
+            .unwrap()
+            .colors
+            .keys()
+            .any(|k| current.order.contains(k))
+        {
+            sync(host, "");
+        }
         return;
     }
     let state = host.state::<policy::State>();
@@ -209,7 +253,17 @@ pub fn inherit(origin: &Tab, new: &Tab) {
     });
     sync(&host, "");
 }
-pub fn restore(host: &tauri::Window, sets: std::collections::BTreeMap<usize, TabGroup>) {
+pub fn restore(
+    host: &tauri::Window,
+    sets: std::collections::BTreeMap<usize, TabGroup>,
+    colors: std::collections::BTreeMap<usize, usize>,
+) {
+    let order = group(host.app_handle(), host.label()).order;
+    host.state::<State>().lock().unwrap().colors.extend(
+        colors
+            .into_iter()
+            .filter_map(|(i, c)| Some((order.get(i)?.clone(), c))),
+    );
     edit(host, |g| {
         for (i, s) in sets {
             let Some(key) = g.order.get(i).cloned() else {
@@ -253,12 +307,28 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
     if op == "transfer" {
         return movement::transfer_group(w, key, (!arg.is_empty()).then_some(arg));
     }
-    if matches!(op, "new" | "add" | "remove" | "drop" | "preview") {
+    if matches!(
+        op,
+        "tab-color" | "new" | "add" | "remove" | "drop" | "preview"
+    ) {
         if is_home(key) || !Tab::get(app, key).is_some_and(|t| in_menu_window(host.label(), &t)) {
             return Ok(());
         }
         let pin = policy::pinned(app, key);
-        if matches!(op, "drop" | "preview") {
+        if op == "tab-color" {
+            let Some(index) = arg.parse::<usize>().ok().filter(|&n| n <= COLORS.len()) else {
+                return Ok(());
+            };
+            let keys: Vec<_> = g
+                .color_targets(key)
+                .filter(|k| Tab::get(app, k).is_some_and(|t| in_menu_window(host.label(), &t)))
+                .collect();
+            let state = app.state::<State>();
+            let mut model = state.lock().unwrap();
+            for k in keys {
+                model.set_color(k, index.checked_sub(1));
+            }
+        } else if matches!(op, "drop" | "preview") {
             let pinned = app.state::<policy::State>().lock().unwrap().pinned.clone();
             if op == "preview" {
                 g.drag(key, arg, &pinned);
@@ -326,7 +396,7 @@ pub fn command(w: &Tab, cmd: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn finish_delete(host: &tauri::Window, set: &TabGroup, urls: Vec<crate::Url>) {
+pub fn finish_delete(host: &tauri::Window, set: &TabGroup, urls: Vec<(crate::Url, Option<usize>)>) {
     if group(host.app_handle(), host.label())
         .info(&set.id)
         .is_some()
@@ -340,6 +410,9 @@ pub fn finish_delete(host: &tauri::Window, set: &TabGroup, urls: Vec<crate::Url>
 
 pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Result<()> {
     let Some(rest) = &item.rest else {
+        if let Some(existing) = crate::picker::existing(app, &item.url) {
+            return crate::node_link::select(&existing, &item.url);
+        }
         let owner = item.group.as_ref().and_then(|set| {
             let state = app.state::<State>();
             let model = state.lock().unwrap();
@@ -350,17 +423,25 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
                 .map(|(host, _)| (host.clone(), &set.id))
         });
         if let Some((host, id)) = owner {
-            if let Some(existing) = crate::picker::existing(app, &item.url) {
-                return crate::node_link::select(&existing, &item.url);
-            }
             if let Some(host) = app.get_window(&host) {
                 let tab = crate::build_tab(&host, item.url.clone(), false, false, false)?;
+                app.state::<State>()
+                    .lock()
+                    .unwrap()
+                    .set_color(tab.label(), item.color);
                 edit(&host, |g| g.append(tab.label(), id));
                 sync(&host, "");
                 return Ok(());
             }
         }
-        crate::open_in(app, host, item.url.clone(), false, false)?;
+        let tab = crate::open_in(app, host, item.url.clone(), false, false)?;
+        if item.color.is_some() {
+            app.state::<State>()
+                .lock()
+                .unwrap()
+                .set_color(tab.label(), item.color);
+            sync(&tab.window(), "");
+        }
         return Ok(());
     };
     let host = app.get_window(host).ok_or(tauri::Error::WindowNotFound)?;
@@ -370,7 +451,9 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
         .unwrap_or_else(|| TabGroup::new(group(app, host.label()).sets.len(), desktop::korean()));
     let mut tabs = Vec::new();
     let mut existing = None;
-    for url in std::iter::once(&item.url).chain(rest) {
+    for (url, color) in
+        std::iter::once((&item.url, item.color)).chain(rest.iter().map(|(u, c)| (u, *c)))
+    {
         if let Some(open) = crate::picker::existing(app, url) {
             existing.get_or_insert((open, url));
             continue;
@@ -378,6 +461,10 @@ pub fn reopen(app: &AppHandle, item: &policy::Closed, host: &str) -> tauri::Resu
         let tab = Tab::new(&host, url.clone(), false, false);
         register(&tab, true)?;
         tab.set_title(&format!("Tab {}", tabs.len() + 1))?;
+        app.state::<State>()
+            .lock()
+            .unwrap()
+            .set_color(tab.label(), color);
         tabs.push(tab);
     }
     if tabs.is_empty() {
@@ -484,10 +571,14 @@ pub fn smoke(a: &Tab, b: &Tab) -> tauri::Result<()> {
     run(format!("add/{}/{id}", keys[1].label()));
     run(format!("name/{id}/  A/B  "));
     run(format!("color/{id}/6"));
+    run(format!("tab-color/{}/2", keys[0].label()));
+    run(format!("tab-color/{}/5", keys[1].label()));
     run(format!("toggle/{id}"));
     let before = tabs::capture(app, false).unwrap();
     let saved = crate::session::parse(&before);
     assert_eq!(saved[0].groups.len(), 2);
+    assert_eq!(saved[0].colors[&0], 1);
+    assert_eq!(saved[0].colors[&1], 4);
     let s = &saved[0].groups[&0];
     assert_eq!(s.name, "  A/B  ");
     assert_eq!(s.color, 6);
@@ -552,6 +643,44 @@ mod tests {
         g.append("c", &id);
         (g, id)
     }
+    #[test]
+    fn tab_colors_follow_selection_and_window_moves() {
+        let mut model = Model::default();
+        let (mut g, id) = fixture();
+        g.select("a");
+        let pins = ["left".to_owned()].into();
+        g.click("shift", "b", &pins);
+        g.click("context", "a", &pins);
+        for key in g.color_targets("a") {
+            model.set_color(key, Some(4));
+        }
+        assert_eq!(model.colors.len(), 2);
+        g.click("context", "right", &pins);
+        for key in g.color_targets("right") {
+            model.set_color(key, Some(2));
+        }
+        assert_eq!(model.colors["right"], 2);
+        assert_eq!(model.colors["a"], 4);
+        g.click("shift", "b", &pins);
+        g.click("context", "left", &pins);
+        assert_eq!(g.color_targets("left").collect::<Vec<_>>(), ["left"]);
+        g.leave("b");
+        assert_eq!(model.colors["b"], 4);
+        g.append("b", &id);
+        assert_eq!(model.colors["b"], 4);
+        g.detach("b");
+        model.groups.insert("source".into(), g);
+        model
+            .groups
+            .entry("destination".into())
+            .or_default()
+            .register("b");
+        model.remove_host("source");
+        assert_eq!(model.colors, HashMap::from([("b".into(), 4)]));
+        model.set_color("b", None);
+        assert!(model.colors.is_empty());
+    }
+
     #[test]
     fn contiguous_removal_and_pinning() {
         let (mut g, id) = fixture();

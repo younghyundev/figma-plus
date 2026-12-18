@@ -16,7 +16,8 @@ pub struct Closed {
     pub title: String,
     pub url: Url,
     pub group: Option<strip::groups::TabGroup>,
-    pub rest: Option<Vec<Url>>,
+    pub color: Option<usize>,
+    pub rest: Option<Vec<(Url, Option<usize>)>>,
 }
 pub type State = Mutex<Policy>;
 #[derive(Default)]
@@ -89,6 +90,7 @@ pub fn closed_item(w: &Tab) -> Option<Closed> {
     Some(Closed {
         id: w.label().to_owned(),
         title: w.title().unwrap_or_default(),
+        color: strip::groups::tab_color(w),
         group: strip::groups::membership(w),
         rest: None,
         url: reopen_url(w.url().ok()?, w.private())?,
@@ -493,12 +495,15 @@ mod tests {
             p.push(Closed {
                 id: i.to_string(),
                 title: format!("File {i}"),
+                color: Some(i % 8),
                 group: None,
                 rest: None,
                 url: Url::parse(&format!("https://www.figma.com/design/{i}")).unwrap(),
             })
         }
         assert_eq!(p.closed.len(), 12);
-        assert_eq!(p.closed.pop_front().unwrap().url.path(), "/design/19")
+        let reopened = p.closed.pop_front().unwrap();
+        assert_eq!(reopened.color, Some(3));
+        assert_eq!(reopened.url.path(), "/design/19")
     }
 }

@@ -353,7 +353,7 @@ struct Closing {
     host: tauri::Window,
     ids: std::vec::IntoIter<String>,
     group: Option<strip::groups::TabGroup>,
-    urls: Vec<Url>,
+    urls: Vec<(Url, Option<usize>)>,
 }
 
 pub fn close_tabs(host: tauri::Window, ids: Vec<String>, group: Option<strip::groups::TabGroup>) {
@@ -466,7 +466,7 @@ impl Closing {
             && Tab::get(tab.app_handle(), tab.label()).is_none()
         {
             if let Some(item) = item {
-                self.urls.push(item.url)
+                self.urls.push((item.url, item.color))
             }
         }
     }

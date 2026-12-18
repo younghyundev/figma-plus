@@ -65,6 +65,102 @@ static void checkTitles(FPStrip *strip, NSArray<NSString *> *names) {
     NSCAssert(visible>=4, @"Missing visible tabs");
 }
 
+static int menuFlags;
+static int testFlags(const char *key) { (void)key; return menuFlags; }
+
+static void checkMenuColors(FPStrip *strip,FPCell *cell,BOOL pinned) {
+    NSMenu *menu=[strip menuForTab:cell];
+    NSArray *ops=[strip commands:menu];
+    NSUInteger index=[ops indexOfObject:@"tab-color"];
+    NSCAssert(index!=NSNotFound && index>0 && index+1<ops.count,@"Missing Tab Color");
+    NSCAssert([ops[index-1] isEqual:(pinned ? (menuFlags ? @"reload" : @"-") : @"add-group")],@"Wrong position");
+    NSCAssert([ops[index+1] isEqual:menuFlags ? @"browser" : @"-"],@"Unexpected next item");
+    NSCAssert([ops containsObject:@"add-group"]!=pinned,@"Wrong group visibility");
+    NSMenu *sub=[menu itemAtIndex:index].submenu;
+    NSCAssert(sub.numberOfItems==10 && [sub itemAtIndex:1].separatorItem,@"Bad palette");
+    for (NSInteger i=0;i<=8;i++) {
+        NSMenuItem *choice=[sub itemAtIndex:i ? i+1 : 0];
+        NSString *command=[NSString stringWithFormat:@"group/tab-color/%@/%ld",cell.key,(long)i];
+        NSCAssert([choice.representedObject isEqual:command] && choice.image &&
+                  choice.state==(i==cell.tintIndex),@"Wrong color command");
+    }
+    for (NSMenu *m in @[menu,sub]) {
+        BOOL separator=YES;
+        for (NSMenuItem *item in m.itemArray) {
+            NSCAssert(!separator || !item.separatorItem,@"Unexpected separator");
+            separator=item.separatorItem;
+        }
+        NSCAssert(!separator,@"Trailing separator");
+    }
+}
+
+static NSColor *backgroundPixel(FPCell *cell) {
+    NSBitmapImageRep *bitmap=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+        pixelsWide:NSWidth(cell.bounds) pixelsHigh:38 bitsPerSample:8 samplesPerPixel:4
+        hasAlpha:YES isPlanar:NO colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    drawTabBackground(cell);
+    [NSGraphicsContext restoreGraphicsState];
+    return [[bitmap colorAtX:15 y:19] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+}
+
+static CGFloat luma(NSColor *pixel) {
+    return .2126*pixel.redComponent+.7152*pixel.greenComponent+.0722*pixel.blueComponent;
+}
+
+static void checkPixel(FPCell *cell,NSColor *expected) {
+    NSColor *actual=backgroundPixel(cell);
+    expected=[expected colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    NSCAssert(fabs(actual.redComponent-expected.redComponent)<.02 &&
+              fabs(actual.greenComponent-expected.greenComponent)<.02 &&
+              fabs(actual.blueComponent-expected.blueComponent)<.02,@"%@ expected %@",actual,expected);
+}
+
+static void checkTabColors(NSWindow *window) {
+    FPStrip *strip=[[FPStrip alloc] initWithFrame:NSMakeRect(0,0,960,38)];
+    [window.contentView addSubview:strip];
+    strip.flags=testFlags;
+    [strip update:@"pin" title:@"★ Pin" icon:@"◆" ram:@"—" active:NO];
+    [strip update:@"doc" title:@"Doc" icon:@"◆" ram:@"—" active:NO];
+    [strip update:@"chip" title:@"Chip" icon:@"◆" ram:@"—" active:NO];
+    [strip update:@"plain" title:@"Plain" icon:@"◆" ram:@"—" active:NO];
+    [strip applyGroups:@"pin:5\ndoc:5\nchip:5 g 0 1 Test\nplain" edit:@""];
+    [strip layoutSubtreeIfNeeded];
+    NSCAssert(![[strip commands:[strip homeMenu]] containsObject:@"tab-color"],@"Home has color");
+    for (NSNumber *flags in @[@0,@3]) {
+        menuFlags=flags.intValue;
+        for (FPCell *cell in strip.cells) checkMenuColors(strip,cell,[cell.key isEqual:@"pin"]);
+    }
+    [strip lookup:@"pin"].frame=NSMakeRect(0,0,38,38);
+    NSCAssert([strip lookup:@"chip"].group && strip.cells.count==4,@"Missing grouped cell");
+    for (NSString *theme in @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]) {
+        [[NSAppearance appearanceNamed:theme] performAsCurrentDrawingAppearance:^{
+            BOOL dark=[theme isEqual:NSAppearanceNameDarkAqua];
+            for (FPCell *cell in strip.cells) {
+                BOOL plain=[cell.key isEqual:@"plain"];
+                checkPixel(cell,plain ? gray(240,30) : fpPalette(4,dark));
+                if (plain) continue;
+                NSColor *ink=[cell.closeButton.contentTintColor colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                NSCAssert(ink.alphaComponent==1 && (dark ? ink.redComponent>.95 : ink.redComponent<.1),@"Low contrast %@ %@",theme,ink);
+                for (NSInteger tint=1;tint<=8;tint++) {
+                    cell.tintIndex=tint;
+                    CGFloat idle=luma(backgroundPixel(cell));
+                    cell.selectedTab=YES;
+                    CGFloat active=luma(backgroundPixel(cell));
+                    cell.selectedTab=NO;
+                    NSCAssert(active>idle+.025,@"Dim active tab %@ %@ %ld",theme,cell.key,(long)tint);
+                }
+                cell.tintIndex=5;
+                cell.hovering=YES;
+                checkPixel(cell,[fpPalette(4,dark) blendedColorWithFraction:.05 ofColor:ink]);
+                cell.hovering=NO;
+            }
+        }];
+    }
+    [strip removeFromSuperview];
+}
+
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -76,6 +172,7 @@ int main(void) {
         window.contentView.wantsLayer=YES;
         [window.contentView addSubview:strip];
         [window orderBack:nil];
+        checkTabColors(window);
         [window.contentView layoutSubtreeIfNeeded];
         NSArray *names=@[@"한국어 제목 – Figma",@"Design System – Figma",@"📱 모바일 디자인",
                          @"★ 프로젝트 작업중",@"탭 테스트",@"Document",@"Slides"];

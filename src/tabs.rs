@@ -269,7 +269,7 @@ fn background(
         set_frame(&host, f)?;
     }
     placeholders(&host, saved.tabs, 1, private)?;
-    strip::groups::restore(&host, saved.groups);
+    strip::groups::restore(&host, saved.groups, saved.colors);
     strip::select_placeholder(&host)?;
     // Borrow both live windows synchronously on the main thread without making host key.
     unsafe {
@@ -319,6 +319,7 @@ fn choose<T>(items: Vec<T>, priority: impl Fn(&T) -> (bool, bool)) -> Vec<T> {
 fn capture_home<T>(tabs: &[T], frame: impl FnOnce(&T) -> Option<session::Frame>) -> Option<String> {
     // Strip order puts the focused host first, even when its chooser is selected.
     Some(session::encode(&[session::Window {
+        colors: Default::default(),
         groups: Default::default(),
         frame: Some(frame(tabs.first()?)?),
         tabs: vec![(Url::parse(HOME).unwrap(), false)],
@@ -341,6 +342,7 @@ pub(crate) fn capture(app: &AppHandle, private: bool) -> Option<String> {
     let mut windows = Vec::new();
     for group in tabs.chunk_by(|a, b| a.window().label() == b.window().label()) {
         let mut saved = session::Window {
+            colors: Default::default(),
             groups: Default::default(),
             frame: Some(frame(&group[0].window()).ok()?),
             tabs: vec![],
@@ -349,6 +351,9 @@ pub(crate) fn capture(app: &AppHandle, private: bool) -> Option<String> {
             let url = w.url().ok()?;
             if url.as_str() == "about:blank" {
                 return None;
+            }
+            if let Some(c) = strip::groups::tab_color(w) {
+                saved.colors.insert(saved.tabs.len(), c);
             }
             if let Some(s) = strip::groups::membership(w) {
                 saved.groups.insert(saved.tabs.len(), s);

@@ -8,6 +8,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/handler.m");
     println!("cargo:rerun-if-changed=src/native.m");
     println!("cargo:rerun-if-changed=src/desktop.m");
+    println!("cargo:rerun-if-changed=src/tab_color.h");
     println!("cargo:rerun-if-changed=src/strip.h");
     println!("cargo:rerun-if-changed=src/strip.m");
     println!("cargo:rerun-if-changed=src/refresh.m");
