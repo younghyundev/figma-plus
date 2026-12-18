@@ -99,17 +99,31 @@ static int render(CGContextRef bitmap, NSData *profile, void *context, Consume c
     return consume(context,rgba,(int)width,(int)height,profile.bytes,profile.length);
 }
 
+static int decode(CGImageSourceRef source, void *context, Consume consume) {
+    if (!source) return 3;
+    CGContextRef bitmap=NULL;
+    NSData *profile=nil;
+    int result=draw(source,&bitmap,&profile);
+    CFRelease(source);
+    if (!result) result=render(bitmap,profile,context,consume);
+    if (bitmap) CGContextRelease(bitmap);
+    return result;
+}
+
+int fp_decode_bytes(const uint8_t *bytes, size_t len, void *context, Consume consume) {
+    @autoreleasepool {
+        CFDataRef data=CFDataCreateWithBytesNoCopy(NULL,bytes,len,kCFAllocatorNull);
+        if (!data) return 3;
+        CGImageSourceRef source=CGImageSourceCreateWithData(data,NULL);
+        CFRelease(data);
+        return decode(source,context,consume);
+    }
+}
+
 int fp_decode(const char *path, void *context, Consume consume) {
     @autoreleasepool {
         NSURL *url=[NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
         CGImageSourceRef source=CGImageSourceCreateWithURL((__bridge CFURLRef)url,NULL);
-        if (!source) return 3;
-        CGContextRef bitmap=NULL;
-        NSData *profile=nil;
-        int result=draw(source,&bitmap,&profile);
-        CFRelease(source);
-        if (!result) result=render(bitmap,profile,context,consume);
-        if (bitmap) CGContextRelease(bitmap);
-        return result;
+        return decode(source,context,consume);
     }
 }

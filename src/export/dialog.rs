@@ -1,4 +1,5 @@
 use super::{
+    archive,
     files::{directory, restore_extension},
     queue::{Choice, Sheet},
     settle, webp, Downloads, Smoke,
@@ -22,6 +23,7 @@ extern "C" {
         context: *mut c_void,
         reply: extern "C" fn(*mut c_void, *const c_char, i32),
     );
+    fn fp_zip_saved(window: *mut c_void, count: i32);
     fn fp_export_failed(window: *mut c_void, reason: i32);
 }
 
@@ -47,6 +49,21 @@ pub(super) fn failed(app: &AppHandle, tab: &str, interrupted: bool) {
 }
 
 pub(super) fn alert(app: &AppHandle, tab: &str, reason: i32) {
+    show_alert(app, tab, move |raw| unsafe {
+        fp_export_failed(raw, reason)
+    })
+}
+
+pub(super) fn zip_saved(app: &AppHandle, tab: &str, notice: archive::Notice) {
+    let count = match notice {
+        archive::Notice::Unreadable => -1,
+        archive::Notice::NoImages => 0,
+        archive::Notice::Skipped(n) => n,
+    };
+    show_alert(app, tab, move |raw| unsafe { fp_zip_saved(raw, count) })
+}
+
+fn show_alert(app: &AppHandle, tab: &str, show: impl FnOnce(*mut c_void) + Send + 'static) {
     if app.state::<Smoke>().0.is_some() {
         return;
     }
@@ -57,7 +74,7 @@ pub(super) fn alert(app: &AppHandle, tab: &str, reason: i32) {
             .and_then(|w| w.ns_window().ok())
             .unwrap_or_default();
         // AppKit borrows the window on the main queue. Null requests an app-modal alert.
-        unsafe { fp_export_failed(raw, reason) }
+        show(raw)
     });
 }
 
@@ -119,7 +136,10 @@ impl Dialog {
             .map(Path::to_owned)
             .or_else(|| self.settings.as_deref().and_then(directory))
             .or_else(|| self.app.path().download_dir().ok());
-        let ext = webp::extension(&sheet.name).and_then(|s| CString::new(s).ok());
+        let zip = archive::extension(&sheet.name);
+        let ext = zip
+            .or_else(|| webp::extension(&sheet.name))
+            .and_then(|s| CString::new(s).ok());
         let (name, webp) = if let Some((path, webp)) = &sheet.retry {
             (
                 path.file_name()
@@ -132,10 +152,14 @@ impl Dialog {
             && remembered(preference(self.settings.as_deref(), sheet.private).as_deref())
         {
             (
-                Path::new(&sheet.name)
-                    .with_extension("webp")
-                    .to_string_lossy()
-                    .into_owned(),
+                if zip.is_some() {
+                    sheet.name.clone()
+                } else {
+                    Path::new(&sheet.name)
+                        .with_extension("webp")
+                        .to_string_lossy()
+                        .into_owned()
+                },
                 true,
             )
         } else {
@@ -175,7 +199,7 @@ impl Dialog {
             return;
         };
         job.choice = if let Some(path) = selected {
-            let target = if webp {
+            let target = if webp && archive::extension(&self.sheet.name).is_none() {
                 webp::target(&path)
             } else {
                 restore_extension(path.clone(), Path::new(&self.sheet.name))
@@ -189,7 +213,9 @@ impl Dialog {
                 {
                     let _ = session::save(settings, dir);
                 }
-                if webp::extension(&self.sheet.name).is_some() {
+                if archive::extension(&self.sheet.name).is_some()
+                    || webp::extension(&self.sheet.name).is_some()
+                {
                     remember(
                         preference(self.settings.as_deref(), self.sheet.private).as_deref(),
                         webp,

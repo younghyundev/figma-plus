@@ -324,6 +324,7 @@ void fp_cancel_save(uint64_t ticket) {
 }
 
 static NSString *formatName(NSString *name, NSString *ext, BOOL webp) {
+    if ([ext.lowercaseString isEqualToString:@"zip"]) return name;
     if (!name.length) return @"";
     NSString *suffix=name.pathExtension.lowercaseString;
     BOOL image=[@[@"png",@"jpg",@"jpeg"] containsObject:suffix];
@@ -364,7 +365,9 @@ static FPExportFormat *formatPopup(NSString *ext) {
     FPExportFormat *popup=[[FPExportFormat alloc] initWithFrame:NSZeroRect pullsDown:NO];
     popup.original=ext;
     BOOL png=[ext.lowercaseString isEqualToString:@"png"];
-    [popup addItemWithTitle:png ? local(@"Original (PNG)",@"원본(PNG)") :
+    [popup addItemWithTitle:[ext.lowercaseString isEqualToString:@"zip"] ?
+                                  local(@"Original (ZIP)",@"원본(ZIP)") :
+                                  png ? local(@"Original (PNG)",@"원본(PNG)") :
                                   local(@"Original (JPEG)",@"원본(JPEG)")];
     [popup addItemWithTitle:@"WebP"];
     popup.target=popup;
@@ -375,7 +378,12 @@ static FPExportFormat *formatPopup(NSString *ext) {
 
 int fp_check_format(void) {
     FPExportFormat *popup=formatPopup(@"PNG");
-    return popup.numberOfItems==2 && [popup.lastItem.title isEqualToString:@"WebP"] &&
+    FPExportFormat *zip=formatPopup(@"ZiP");
+    return zip.numberOfItems==2 && [zip.lastItem.title isEqualToString:@"WebP"] &&
+        [[zip itemAtIndex:0].title isEqualToString:local(@"Original (ZIP)",@"원본(ZIP)")] &&
+        [formatName(@"edited.ZIP",@"ZiP",YES) isEqualToString:@"edited.ZIP"] &&
+        [formatName(@"edited.v2",@"zip",NO) isEqualToString:@"edited.v2"] &&
+        popup.numberOfItems==2 && [popup.lastItem.title isEqualToString:@"WebP"] &&
         [formatName(@"edited.v2.PNG",@"PNG",YES) isEqualToString:@"edited.v2.webp"] &&
         [formatName(@"edited.v2.webp",@"PNG",NO) isEqualToString:@"edited.v2.PNG"] &&
         [formatName(@"edited",@"jpeg",YES) isEqualToString:@"edited.webp"];
@@ -418,6 +426,25 @@ void fp_save(uint64_t ticket, void *raw, const char *directory, const char *name
     };
     if (window) [panel beginSheetModalForWindow:window completionHandler:finish];
     else [panel beginWithCompletionHandler:finish];
+}
+
+void fp_zip_saved(void *raw, int count) {
+    NSWindow *window=(__bridge NSWindow *)raw;
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=local(@"ZIP saved",@"ZIP 파일을 저장했습니다");
+    if (count<0)
+        alert.informativeText=local(@"Couldn’t process the ZIP. The original was saved.",
+                                    @"ZIP 파일을 처리할 수 없어 원본으로 저장했습니다.");
+    else if (!count)
+        alert.informativeText=local(@"The ZIP contained no PNG or JPEG files, so it was saved unchanged.",
+                                    @"PNG나 JPEG 파일이 없어 ZIP 파일을 그대로 저장했습니다.");
+    else
+        alert.informativeText=[NSString stringWithFormat:
+            local(count==1 ? @"%d image couldn’t be converted to WebP and was saved unchanged." :
+                             @"%d images couldn’t be converted to WebP and were saved unchanged.",
+                  @"이미지 %d개를 WebP로 변환하지 못해 원본으로 저장했습니다."),count];
+    if (window) [alert beginSheetModalForWindow:window completionHandler:nil];
+    else [alert runModal];
 }
 
 void fp_export_failed(void *raw, int reason) {

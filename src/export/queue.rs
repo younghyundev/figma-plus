@@ -174,7 +174,9 @@ mod tests {
         let path = smoke.0.as_ref().unwrap();
         let mut q = Queue::default();
         let mut keys = Vec::new();
+        let zip = super::super::smoke::fixture_zip();
         for (name, bytes) in [
+            ("convert.zip", zip.as_slice()),
             ("fixture.txt", b"figma-plus".as_slice()),
             ("fixture-2.txt", b"figma-plus-2"),
             ("original.png", include_bytes!("fixture.png")),

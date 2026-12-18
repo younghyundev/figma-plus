@@ -3,7 +3,28 @@ use super::{
     queue::{Choice, Key, Queue},
 };
 use crate::{Tab, Url};
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs,
+    io::{self, Cursor, Read, Write},
+    path::PathBuf,
+};
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+pub(super) fn fixture_zip() -> Vec<u8> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    writer
+        .start_file("icons/icon.png", SimpleFileOptions::default())
+        .unwrap();
+    writer.write_all(PNG).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+fn zipped_image(path: &std::path::Path) -> io::Result<Vec<u8>> {
+    let mut zip = ZipArchive::new(fs::File::open(path)?)?;
+    let mut data = Vec::new();
+    zip.by_name("icons/icon.webp")?.read_to_end(&mut data)?;
+    Ok(data)
+}
 
 pub(super) fn log_finished(queue: &Queue, key: &Key, success: bool) {
     let mut pending = queue
@@ -47,7 +68,8 @@ impl Smoke {
             ["convert-png.png", "image/png", PNG],
             ["convert-jpg.jpg", "image/jpeg", JPEG],
             ["original.png", "image/png", PNG],
-            ["original.jpg", "image/jpeg", JPEG]
+            ["original.jpg", "image/jpeg", JPEG],
+            ["convert.zip", "application/zip", fixture_zip()]
         ]);
         format!(
             r#"{fixtures}.forEach(([name,type,data],i)=>setTimeout(()=>{{
@@ -80,6 +102,7 @@ impl Smoke {
             "fixture.txt" | "fixture-2.txt" | "original.png" | "original.jpg" => {
                 Choice::Save(target)
             }
+            "convert.zip" => Choice::WebP(target),
             "convert-png.png" | "convert-jpg.jpg" => Choice::WebP(target.with_extension("webp")),
             _ => return Err(format!("unexpected filename {name}")),
         };
@@ -110,8 +133,14 @@ impl Smoke {
                 Err(err) => errors.push(format!("Could not read {name}: {err}")),
             }
         }
-        for name in ["convert-png.webp", "convert-jpg.webp"] {
-            let data = fs::read(path.with_file_name(name)).unwrap_or_default();
+        for name in ["convert-png.webp", "convert-jpg.webp", "convert.zip"] {
+            let file = path.with_file_name(name);
+            let data = if name == "convert.zip" {
+                zipped_image(&file)
+            } else {
+                fs::read(file)
+            }
+            .unwrap_or_default();
             let (mut w, mut h) = (0, 0);
             if !data.starts_with(b"RIFF")
                 || data.get(8..12) != Some(b"WEBP")
