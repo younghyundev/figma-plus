@@ -25,7 +25,11 @@ Rust manages the session and tab actions. AppKit draws the desktop controls. WKW
 
 ## Updates and troubleshooting
 
-Choose **figma-plus → Check for Updates…** to check manually. At launch and every three hours, figma-plus sends one anonymous GET request to the [public Gist](https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json). It sends no cookies, account details, device ID or installed version. The app compares versions locally. Automatic checks show no alerts. When a newer version is available, click **Update** in the tab bar. Sign in to GitHub in your default browser with access to the private repository, then download and install the DMG.
+Choose **figma-plus → Check for Updates…** to check manually. At launch and every three hours, figma-plus sends one anonymous GET request to the [public Gist](https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json). It sends no cookies, account details, device ID or installed version. The app compares versions locally. Automatic checks show no alerts. If you’re using 0.15.0 or earlier, install the next version manually once.
+
+Click **Update** in the tab bar. macOS may ask for access to Downloads. If the DMG isn’t there yet, choose **Open download page** and sign in to GitHub with an account that can access the private repository. Download the DMG. The app watches Downloads for 30 minutes. If you saved the file elsewhere, click **Update** and choose **Choose DMG…**.
+
+Choose **Install and Restart** to update the copy you’re running. The app checks the DMG’s SHA-256 against the feed, verifies the bundle ID and version, then removes the quarantine attribute from the new app copy. Canceling quit cancels the installation. The old version goes to the Trash and the DMG stays where you saved it. If the feed has no valid checksum, install manually.
 
 **View → Interface Scale** changes the size of web content in every window, including private windows. Press ⇧⌘⌥= to enlarge it, ⇧⌘⌥− to shrink it or ⇧⌘⌥0 to reset it to 100%. The app remembers the setting (25% to 500%). The native tab bar stays the same size.
 
