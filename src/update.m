@@ -13,6 +13,8 @@ static NSDictionary *available;
 static NSHashTable<FPStrip *> *strips;
 static BOOL busy, offline;
 static NSMenuItem *checkItem;
+extern void fp_install_notifications(NSMenu *, BOOL);
+extern BOOL fp_notifications_smoke(NSMenu *);
 
 #define text fp_update_text
 
@@ -191,6 +193,7 @@ void fp_install_updates(const char *version, BOOL isolated) {
         action:@selector(check:) keyEquivalent:@"" atIndex:1];
     checkItem.target=FPUpdates.class;
     if (![app itemAtIndex:2].separatorItem) [app insertItem:NSMenuItem.separatorItem atIndex:2];
+    fp_install_notifications(app,isolated);
     if (!offline) {
         dispatch_async(dispatch_get_main_queue(),^{ [FPUpdates check:nil]; });
         [NSTimer scheduledTimerWithTimeInterval:10800 repeats:YES block:^(NSTimer *timer){ (void)timer; [FPUpdates check:nil]; }];
@@ -212,6 +215,7 @@ int fp_smoke_updates(void) {
     if (![app itemAtIndex:2].separatorItem) return 21;
     if (checkItem.keyEquivalent.length) return 22;
     if (!strips.count) return 23;
+    if (!fp_notifications_smoke(app)) return 55;
     NSString *json=@"{\"version\":\"99999.0.0\",\"url\":\"https://github.com/younghyundev/figma-webview/releases/tag/v99999.0.0\"}";
     FPAlert *install=installDialog(@"99999.0.0");
     if (install.window.defaultButtonCell!=install.buttons[0].cell ||

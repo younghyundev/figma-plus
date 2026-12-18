@@ -18,6 +18,7 @@ mod links;
 mod memory;
 mod memory_history;
 mod node_link;
+mod notify;
 mod picker;
 mod policy;
 mod preload;
@@ -492,6 +493,7 @@ fn main() {
             }
             if matches!(event, tauri::RunEvent::Ready) && !bench {
                 if !smoke && !probe && !desktop::install_link_menu() { eprintln!("Could not install Figma links menu"); }
+                if !smoke && !probe { notify::init(app); }
                 controls::install();
             }
             if probe || smoke || bench {

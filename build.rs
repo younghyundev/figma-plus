@@ -21,11 +21,14 @@ fn main() {
     println!("cargo:rerun-if-changed=src/self_update.m");
     println!("cargo:rerun-if-changed=src/self_update.h");
     println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
+    println!("cargo:rustc-link-lib=framework=UserNotifications");
+    println!("cargo:rerun-if-changed=src/notify.m");
     cc::Build::new()
         .file("src/unsaved.m")
         .file("src/node_link.m")
         .file("src/controls.m")
         .file("src/update.m")
+        .file("src/notify.m")
         .file("src/self_update.m")
         .file("src/groups.m")
         .file("src/refresh.m")
