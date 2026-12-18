@@ -22,6 +22,8 @@ NSColor *fpPalette(NSInteger index, NSInteger shade);
 @property(copy) void (^invoke)(NSString *);
 - (void)update:(NSString *)key title:(NSString *)title icon:(NSString *)symbol
            ram:(NSString *)ram active:(BOOL)active;
+- (void)update:(NSString *)key title:(NSString *)title alias:(NSString *)alias icon:(NSString *)symbol
+           ram:(NSString *)ram active:(BOOL)active;
 - (void)remove:(NSString *)key;
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured;
 @end

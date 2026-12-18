@@ -74,7 +74,14 @@ static void checkMenuColors(FPStrip *strip,FPCell *cell,BOOL pinned) {
     NSUInteger index=[ops indexOfObject:@"tab-color"];
     NSCAssert(index!=NSNotFound && index>0 && index+1<ops.count,@"Missing Tab Color");
     NSCAssert([ops[index-1] isEqual:(pinned ? (menuFlags ? @"reload" : @"-") : @"add-group")],@"Wrong position");
-    NSCAssert([ops[index+1] isEqual:menuFlags ? @"browser" : @"-"],@"Unexpected next item");
+    NSCAssert([ops[index+1] isEqual:@"set-alias"],@"Missing alias editor");
+    NSUInteger next=index+2;
+    if (cell.alias) {
+        NSString *clear=[NSString stringWithFormat:@"alias/%@/",cell.key];
+        NSCAssert([[menu itemAtIndex:next].representedObject isEqual:clear],@"Wrong alias target");
+        next++;
+    }
+    NSCAssert([ops[next] isEqual:menuFlags ? @"browser" : @"-"],@"Unexpected next item");
     NSCAssert([ops containsObject:@"add-group"]!=pinned,@"Wrong group visibility");
     NSMenu *sub=[menu itemAtIndex:index].submenu;
     NSCAssert(sub.numberOfItems==10 && [sub itemAtIndex:1].separatorItem,@"Bad palette");
@@ -132,6 +139,15 @@ static void checkTabColors(NSWindow *window) {
         menuFlags=flags.intValue;
         for (FPCell *cell in strip.cells) checkMenuColors(strip,cell,[cell.key isEqual:@"pin"]);
     }
+    NSCAssert(![[strip commands:[strip homeMenu]] containsObject:@"set-alias"],@"Home has alias");
+    [strip update:@"doc" title:@"Doc" alias:@"★ Local" icon:@"◆" ram:@"◌" active:NO];
+    FPCell *doc=[strip lookup:@"doc"];
+    checkMenuColors(strip,doc,NO);
+    NSCAssert([doc.alias isEqual:@"★ Local"] && [doc.toolTip hasPrefix:@"Doc  ·  "],@"Wrong alias");
+    [strip update:@"doc" title:@"Renamed" alias:@"★ Local" icon:@"◆" ram:@"23 MB" active:NO];
+    NSCAssert([doc.toolTip isEqual:@"Renamed  ·  23 MB"],@"Stale tooltip");
+    [strip update:@"doc" title:@"Doc" icon:@"◆" ram:@"—" active:NO];
+    NSCAssert(!doc.alias,@"Alias not cleared");
     [strip lookup:@"pin"].frame=NSMakeRect(0,0,38,38);
     NSCAssert([strip lookup:@"chip"].group && strip.cells.count==4,@"Missing grouped cell");
     for (NSString *theme in @[NSAppearanceNameAqua,NSAppearanceNameDarkAqua]) {
@@ -161,8 +177,20 @@ static void checkTabColors(NSWindow *window) {
     [strip removeFromSuperview];
 }
 
+static void checkAliasEditor(void) {
+    for (NSString *title in @[@"★ – Figma",@"★ - Figma",@"★ | Figma",@"★ ",@""]) {
+        NSString *expected=title.length>2 ? [title substringFromIndex:2] : title;
+        NSCAssert([aliasEditorValue(title,nil) isEqual:expected],@"Bad file name for %@",title);
+    }
+    NSCAssert([aliasEditorValue(@"★ Draft – Figma",nil) isEqual:@"Draft"],@"Pinned file");
+    NSCAssert([aliasEditorValue(@"★ Draft",@"X") isEqual:@"X"],@"Missing alias prefix");
+    NSCAssert([aliasEditorValue(@"★ Draft",@"★ Local – Figma") isEqual:@"Local – Figma"],@"Pinned alias");
+    NSCAssert([aliasEditorValue(@"Draft",@"★ Local") isEqual:@"★ Local"],@"Literal star");
+}
+
 int main(void) {
     @autoreleasepool {
+        checkAliasEditor();
         [NSApplication sharedApplication];
         NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,960,120)
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];

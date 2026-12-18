@@ -1,4 +1,5 @@
 use crate::strip::{self, Caption};
+use crate::Manager;
 use crate::{policy, session, AppHandle, Tab, Url};
 use std::ffi::{c_char, CString};
 extern "C" {
@@ -47,12 +48,23 @@ fn pick(names: &[String], test: bool) -> Option<usize> {
     (index < names.len()).then_some(index)
 }
 
+pub(crate) fn search_row(model: &strip::Model, id: &str, icon: &str) -> String {
+    format!("{}  {}", icon, model.display_title(id))
+}
+
 pub fn find(app: &AppHandle) -> tauri::Result<()> {
     let mut windows: Vec<_> = Tab::all(app);
     windows.sort_by_key(|w| (!policy::pinned(app, w.label()), w.label().to_owned()));
     let names: Vec<_> = windows
         .iter()
-        .map(|w| format!("{}  {}", symbol(w), w.title().unwrap_or_default()))
+        .map(|w| {
+            let icon = symbol(w);
+            search_row(
+                &app.state::<strip::State>().lock().unwrap(),
+                w.label(),
+                icon,
+            )
+        })
         .collect();
     if let Some(i) = pick(&names, false) {
         if let Some(w) = Tab::get(app, windows[i].label()) {

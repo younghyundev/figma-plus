@@ -2,6 +2,8 @@ use crate::{desktop, policy, tabs, AppHandle, Manager, Tab};
 use std::{collections::HashMap, sync::Mutex};
 use tauri::{window::WindowBuilder, LogicalPosition, LogicalSize, WindowEvent};
 
+#[path = "alias.rs"]
+pub mod alias;
 #[path = "dock.rs"]
 pub mod dock;
 #[path = "groups.rs"]
@@ -13,6 +15,7 @@ pub struct Model {
     focused: String,
     groups: std::collections::BTreeMap<String, Group>,
     colors: HashMap<String, usize>,
+    aliases: HashMap<String, String>,
     titles: HashMap<String, String>,
 }
 #[derive(Default, Clone)]
@@ -195,8 +198,7 @@ impl Model {
     fn remove_host(&mut self, id: &str) -> Vec<String> {
         let removed = self.groups.remove(id).unwrap_or_default().order;
         for key in &removed {
-            self.titles.remove(key);
-            self.colors.remove(key);
+            self.forget_tab(key);
         }
         if self.focused == id {
             self.focused = self.groups.keys().next().cloned().unwrap_or_default();
@@ -398,8 +400,7 @@ pub(crate) fn close_inner(w: &Tab, remember: bool) -> tauri::Result<()> {
         .get_mut(host.label())
         .unwrap()
         .forget_member(w.label());
-    model.titles.remove(w.label());
-    model.colors.remove(w.label());
+    model.forget_tab(w.label());
     drop(model);
     desktop::remove(&host, w.label());
     groups::sync(&host, "");

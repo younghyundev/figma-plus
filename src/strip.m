@@ -72,7 +72,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 
 @interface FPCell : NSButton
 @property(copy) NSString *key;
-@property(copy) NSString *name;
+@property(copy) NSString *name,*alias;
 @property(copy) NSString *symbol;
 @property(copy) NSString *ram;
 @property(strong) FPGroupHeader *group;
@@ -83,6 +83,10 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 @property(strong) NSTrackingArea *tracking;
 @end
 #import "tab_color.h"
+@interface FPStrip (AliasLookup)
+- (FPCell *)lookup:(NSString *)key;
+@end
+#import "alias.h"
 @implementation FPCell
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)updateTrackingAreas {
@@ -131,10 +135,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
         NSForegroundColorAttributeName:colors[icon] ?: ink}];
     CGFloat right=width-27, rw=ceil([self.ram sizeWithAttributes:small].width);
     [self.ram drawAtPoint:NSMakePoint(right-rw,13) withAttributes:small];
-    NSString *display=self.name;
-    for (NSString *suffix in @[@" – Figma",@" - Figma",@" | Figma"]) {
-        if ([display hasSuffix:suffix]) display=[display substringToIndex:display.length-suffix.length];
-    }
+    NSString *display=self.alias ?: fileTitle(self.name);
     [display drawInRect:NSMakeRect(32,12,MAX(1,right-rw-40),15) withAttributes:font];
 }
 @end
@@ -477,6 +478,7 @@ enum { FPFigma=4 };
         }
     }
     addTabColors(self,menu,tab);
+    addAliases(self,menu,tab);
     if (flags & FPShare) [self add:menu text:localized(@"Open in Browser",@"브라우저에서 열기")
         command:[@"browser/" stringByAppendingString:tab.key]];
     if (flags & FPFigma) [self add:menu text:localized(@"Open in Figma App",@"Figma 앱에서 열기")
@@ -584,7 +586,7 @@ enum { FPFigma=4 };
     }
     if (![expected containsObject:@"join"]) return NO;
     [expected addObjectsFromArray:@[@"-",@"sleep",@"reopen",@"close",@"-",@"copy",@"titled",@"reload",
-        @"-",@"add-group",@"tab-color",@"browser",@"-",@"others",@"close-all"]];
+        @"-",@"add-group",@"tab-color",@"set-alias",@"browser",@"-",@"others",@"close-all"]];
     if (self.flags && (self.flags(tab.key.UTF8String) & FPFigma))
         [expected insertObject:@"figma" atIndex:[expected indexOfObject:@"browser"]+1];
     NSMenu *sub=[menu itemAtIndex:[expected indexOfObject:@"add-group"]].submenu;
@@ -615,6 +617,10 @@ enum { FPFigma=4 };
     return nil;
 }
 - (void)update:(NSString *)key title:(NSString *)title icon:(NSString *)symbol
+           ram:(NSString *)ram active:(BOOL)active {
+    [self update:key title:title alias:nil icon:symbol ram:ram active:active];
+}
+- (void)update:(NSString *)key title:(NSString *)title alias:(NSString *)alias icon:(NSString *)symbol
            ram:(NSString *)ram active:(BOOL)active {
     BOOL home=[key hasPrefix:@"home-"];
     FPCell *c=[self lookup:key];
@@ -654,13 +660,7 @@ enum { FPFigma=4 };
     }
     if (home) return;
     c.closeButton.hidden=!(c.selectedTab || c.hovering);
-    if ([title isEqual:c.name] && [symbol isEqual:c.symbol] && (!ram || [ram isEqual:c.ram])) return;
-    c.name=title; c.symbol=symbol;
-    if (ram) c.ram=ram;
-    NSString *usage=[c.ram isEqual:@"◌"] ? localized(@"Deep sleep · Select to reload",@"깊은 절전 · 선택하면 다시 열립니다") : c.ram;
-    c.toolTip=[NSString stringWithFormat:@"%@  ·  %@",c.name,usage];
-    c.accessibilityLabel=c.toolTip;
-    c.needsDisplay=YES;
+    updateCaption(c,title,alias,symbol,ram);
 }
 - (void)remove:(NSString *)key {
     FPCell *c=[self lookup:key];
