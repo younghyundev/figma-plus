@@ -1,5 +1,6 @@
 use crate::{
-    allowed, build_tab, node_link, picker, preload, session, strip, AppHandle, Manager, Tab, Url,
+    allowed, build_tab, node_link, picker, policy, preload, session, strip, AppHandle, Manager,
+    Tab, Url,
 };
 use std::{
     collections::VecDeque,
@@ -66,14 +67,97 @@ pub fn ram(id: &str, name: &str, bytes: u64) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn fp_ram_open(raw: *const c_char) {
+unsafe extern "C" fn fp_ram_open(raw: *const c_char, sleep: bool) {
     let Some(app) = APP.get() else { return };
     let id = CStr::from_ptr(raw).to_string_lossy();
-    if let Some(tab) = Tab::get(app, &id) {
-        let _ = app.show();
-        crate::desktop::activate();
-        let _ = strip::select(&tab);
-        let _ = tab.window().set_focus();
+    handle_ram(
+        Tab::get(app, &id),
+        sleep,
+        |tab| can_sleep(tab.sleeping(), policy::scheduled(tab), tab.crashed()),
+        |tab| {
+            let _ = app.show();
+            crate::desktop::activate();
+            let selected = strip::select(tab).is_ok();
+            let _ = tab.window().set_focus();
+            selected
+        },
+        policy::sleep_document,
+    );
+}
+
+fn can_sleep(sleeping: bool, scheduled: bool, crashed: bool) -> bool {
+    !sleeping && !scheduled && !crashed
+}
+
+fn handle_ram<T>(
+    tab: Option<T>,
+    sleep: bool,
+    eligible: impl FnOnce(&T) -> bool,
+    focus: impl FnOnce(&T) -> bool,
+    sleep_document: impl FnOnce(&T),
+) {
+    if let Some(tab) = tab {
+        // Ignore stale Sleep actions before activation. Selecting the tab would
+        // wake it or cancel scheduled sleep, as intended only for body clicks.
+        if sleep && !eligible(&tab) {
+            return;
+        }
+        if focus(&tab) && sleep {
+            sleep_document(&tab);
+        }
+    }
+}
+
+#[test]
+fn ram_action_focuses_before_deep_sleep() {
+    use std::cell::Cell;
+    for (tab, sleep, selected, expected) in [
+        (None, true, true, 0),
+        (None, false, true, 0),
+        (Some(1), false, true, 1),
+        (Some(1), true, false, 1),
+        (Some(1), true, true, 2),
+    ] {
+        let step = Cell::new(0);
+        handle_ram(
+            tab,
+            sleep,
+            |_| can_sleep(false, false, false),
+            |_| {
+                step.set(1);
+                selected
+            },
+            |id| {
+                assert_eq!(*id, 1);
+                assert_eq!(step.get(), 1);
+                step.set(2);
+            },
+        );
+        assert_eq!(step.get(), expected);
+    }
+}
+
+#[test]
+fn ram_sleep_ignores_sleeping_scheduled_or_crashed_tabs() {
+    for state in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        for sleep in [true, false] {
+            let mut focused = false;
+            handle_ram(
+                Some(state),
+                sleep,
+                |&(sleeping, scheduled, crashed)| can_sleep(sleeping, scheduled, crashed),
+                |_| {
+                    focused = true;
+                    true
+                },
+                |_| panic!("unexpected deep sleep for {state:?}"),
+            );
+            assert_eq!(focused, !sleep, "state: {state:?}");
+        }
     }
 }
 
