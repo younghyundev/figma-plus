@@ -51,6 +51,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             Some(format!("Cmd+{i}")),
         )?)?;
     }
+    tabs.append(&crate::worksets::menu(app)?)?;
     menu.insert(&tabs, 3)?;
     Ok(menu)
 }
@@ -121,6 +122,9 @@ pub fn share_link(mut url: Url, browser: bool) -> Option<Url> {
 }
 
 pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
+    if let Some(command) = id.strip_prefix("worksets/") {
+        return crate::worksets::action(app, command);
+    }
     if let Some(value) = id.strip_prefix("ram-warning-") {
         return crate::ram_warning::choose(app, value);
     }
@@ -200,7 +204,7 @@ pub fn action_in(app: &AppHandle, id: &str, host: &str) -> tauri::Result<()> {
     Ok(())
 }
 
-fn frame(host: &tauri::Window) -> tauri::Result<session::Frame> {
+pub(super) fn frame(host: &tauri::Window) -> tauri::Result<session::Frame> {
     let scale = host.scale_factor()?;
     let pos = host.outer_position()?.to_logical::<i32>(scale);
     let size = host.inner_size()?.to_logical::<i32>(scale);
@@ -231,7 +235,7 @@ fn screen_frames(rects: &[NSRect]) -> impl Iterator<Item = session::Frame> + '_ 
     })
 }
 
-fn restore_target(saved: Option<session::Frame>) -> Option<session::Frame> {
+pub(super) fn restore_target(saved: Option<session::Frame>) -> Option<session::Frame> {
     let saved = saved?;
     // tao's active display list can be empty even when AppKit has screens.
     let screens = NSScreen::screens(MainThreadMarker::new()?);
@@ -239,7 +243,7 @@ fn restore_target(saved: Option<session::Frame>) -> Option<session::Frame> {
     reachable_frame(Some(saved), screen_frames(&rects))
 }
 
-fn set_frame(host: &tauri::Window, f: session::Frame) -> tauri::Result<()> {
+pub(super) fn set_frame(host: &tauri::Window, f: session::Frame) -> tauri::Result<()> {
     host.set_size(tauri::LogicalSize::new(f.width, f.height))?;
     host.set_position(tauri::LogicalPosition::new(f.x, f.y))
 }
@@ -281,6 +285,15 @@ fn background(
     placeholders(&host, saved.tabs, 1, private)?;
     strip::groups::restore(&host, saved.groups, saved.colors);
     strip::select_placeholder(&host)?;
+    order_below(source, &host, target)?;
+    Ok(host)
+}
+
+pub(super) fn order_below(
+    source: &tauri::Window,
+    host: &tauri::Window,
+    target: Option<session::Frame>,
+) -> tauri::Result<()> {
     // Borrow both live windows synchronously on the main thread without making host key.
     unsafe {
         use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
@@ -291,11 +304,11 @@ fn background(
     // Keep the first display at the saved size, then correct any placement
     // change made while ordering the window without bringing it to the front.
     if let Some(f) = target {
-        if frame(&host)? != f {
-            set_frame(&host, f)?;
+        if frame(host)? != f {
+            set_frame(host, f)?;
         }
     }
-    Ok(host)
+    Ok(())
 }
 
 pub fn restore(
@@ -349,6 +362,10 @@ pub(crate) fn capture(app: &AppHandle, private: bool) -> Option<String> {
     let room_for_home = documents < session::LIMIT;
     tabs.retain(|w| !strip::is_home(w.label()) || (room_for_home && active(w)));
     let tabs = choose(tabs, |w| (active(w), policy::pinned(app, w.label())));
+    encode_tabs(app, &tabs)
+}
+
+fn encode_tabs(app: &AppHandle, tabs: &[&Tab]) -> Option<String> {
     let mut windows = Vec::new();
     for group in tabs.chunk_by(|a, b| a.window().label() == b.window().label()) {
         let mut saved = session::Window {
@@ -362,17 +379,21 @@ pub(crate) fn capture(app: &AppHandle, private: bool) -> Option<String> {
             if url.as_str() == "about:blank" {
                 return None;
             }
-            if let Some(c) = strip::groups::tab_color(w) {
-                saved.colors.insert(saved.tabs.len(), c);
-            }
-            if let Some(s) = strip::groups::membership(w) {
-                saved.groups.insert(saved.tabs.len(), s);
-            }
-            saved.tabs.push((url, policy::pinned(app, w.label())));
+            append_tab(app, &mut saved, w, url);
         }
         windows.push(saved);
     }
     Some(session::encode(&windows))
+}
+
+pub(super) fn append_tab(app: &AppHandle, saved: &mut session::Window, w: &Tab, url: Url) {
+    if let Some(c) = strip::groups::tab_color(w) {
+        saved.colors.insert(saved.tabs.len(), c);
+    }
+    if let Some(s) = strip::groups::membership(w) {
+        saved.groups.insert(saved.tabs.len(), s);
+    }
+    saved.tabs.push((url, policy::pinned(app, w.label())));
 }
 
 pub fn snapshot(app: &AppHandle) {
@@ -399,6 +420,7 @@ pub fn snapshot(app: &AppHandle) {
 #[path = "smoke_windows.rs"]
 mod windows;
 pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
+    crate::worksets::smoke(app)?;
     windows::smoke_windows(app)?;
     let workspace = app.get_window("workspace").unwrap();
     let a = crate::build_tab(&workspace, Url::parse(HOME).unwrap(), false, true, false)?;

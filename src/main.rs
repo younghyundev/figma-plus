@@ -27,6 +27,7 @@ mod session;
 mod tabs;
 mod titled_link;
 mod unsaved;
+mod worksets;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager};
 mod strip;
@@ -419,6 +420,7 @@ fn main() {
             if !probe {
                 let dir = app.path().app_local_data_dir()?;
                 ram_warning::restore(&handle, &dir)?;
+                worksets::init(&handle, &dir)?;
                 policy::history::restore(
                     &app.state::<policy::State>(),
                     &dir.join("closed.txt"),

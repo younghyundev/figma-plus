@@ -2,6 +2,7 @@
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import "strip.h"
+#import "alerts.h"
 
 typedef void (*FPCommand)(const char *, const char *);
 static char toolbarKey;
@@ -322,10 +323,10 @@ int fp_begin_home(void *raw) {
 void fp_row(void *raw,int group,const char *name,const char *key) {
     FPDesktop *desktop=controller(raw);
     if (!name) {
-        NSArray *headings=@[local(@"Pinned",@"고정한 탭"),local(@"Open Tabs",@"열린 탭"),local(@"Recently Closed",@"최근 닫은 문서")];
+        NSArray *headings=@[local(@"Pinned",@"고정한 탭"),local(@"Open Tabs",@"열린 탭"),local(@"Recently Closed",@"최근 닫은 문서"),local(@"Work Sets",@"작업 세트")];
         [desktop heading:headings[group]];
     } else {
-        NSArray *icons=@[@"pin.fill",@"rectangle.on.rectangle",@"clock"];
+        NSArray *icons=@[@"pin.fill",@"rectangle.on.rectangle",@"clock",@"square.stack"];
         [desktop row:[NSString stringWithUTF8String:name] key:[NSString stringWithUTF8String:key] icon:icons[group]];
     }
 }
@@ -585,4 +586,35 @@ void fp_crash_screen(void *raw, int show) {
 int fp_check_crash(void *raw) {
     FPDesktop *d=controller(raw);
     return d.crash && d.crash.window==d.window && !d.crash.hidden && NSHeight(d.crash.frame)>0;
+}
+
+// Return an owned copy so the caller need not retain the alert or its field.
+char *fp_workset_dialog(const char *title,const char *button,const char *initial) {
+    FPAlert *alert=[FPAlert new];
+    alert.messageText=[NSString stringWithUTF8String:title];
+    if (!button) {
+        [alert addButtonWithTitle:local(@"OK",@"확인")];
+        [alert runModal];
+        return NULL;
+    }
+    NSString *action=[NSString stringWithUTF8String:button];
+    NSString *cancel=local(@"Cancel",@"취소");
+    [alert addButtonWithTitle:initial ? action : cancel].keyEquivalent=@"\r";
+    [alert addButtonWithTitle:initial ? cancel : action].keyEquivalent=initial ? @"\e" : @"";
+    alert.dismissIndex=initial ? 1 : 0;
+    alert.window.defaultButtonCell=alert.buttons.firstObject.cell;
+    NSTextField *field=nil;
+    if (initial) {
+        field=[[NSTextField alloc] initWithFrame:NSMakeRect(0,0,240,24)];
+        field.usesSingleLineMode=YES;
+        field.font=[NSFont menuFontOfSize:0];
+        field.accessibilityLabel=alert.messageText;
+        field.stringValue=[NSString stringWithUTF8String:initial];
+        alert.accessoryView=field;
+        alert.window.initialFirstResponder=field;
+        [field selectText:nil];
+    }
+    NSModalResponse choice=[alert runModal];
+    if (choice!=(initial ? NSAlertFirstButtonReturn : NSAlertSecondButtonReturn)) return NULL;
+    return strdup(initial ? field.stringValue.UTF8String : "");
 }
