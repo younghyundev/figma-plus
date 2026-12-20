@@ -253,6 +253,16 @@ pub fn inherit(origin: &Tab, new: &Tab) {
     });
     sync(&host, "");
 }
+// Select a visible placeholder without waking its webview or taking focus.
+pub fn defer_selection(tab: &Tab) -> tauri::Result<()> {
+    let host = tab.window();
+    edit(&host, |group| group.select(tab.label()));
+    host.set_title(&tab.title()?)?;
+    sync(&host, "");
+    desktop::update(tab, None);
+    Ok(())
+}
+
 pub fn restore(
     host: &tauri::Window,
     sets: std::collections::BTreeMap<usize, TabGroup>,

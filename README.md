@@ -87,6 +87,14 @@ If Figma asks you to stay on the page because of unsaved changes, figma-plus ask
 
 figma-plus checks again just before putting a tab to sleep and keeps it open if Figma asks you to stay or the check fails. The app cannot read Figma’s save status directly. If Figma or WebKit skips the warning, unsynced edits can still be lost.
 
+## Work sets
+
+Choose **Tabs → Work Sets → Save Windows…** to save all regular windows under one name. Each set keeps window positions and sizes, tab order, pins, tab colors and each group’s name, color and collapsed state. Private windows and aliases are excluded. Other locations reopen as Files.
+
+Choose a set in **Tabs → Work Sets** or Home to open it in new windows. Your current windows stay open. If a file is already open in a regular window, the app skips it and switches to the first matching tab at the end. Only the first window loads immediately. Bring another window forward or select a tab to load it.
+
+You can save up to 20 sets. Use **Rename** or **Delete** in the same menu to manage them. The user-only file `~/Library/Application Support/dev.younghyun.canvaspreview/worksets.json` contains set names and file IDs.
+
 ## Memory and sleep
 
 **Tabs → Toggle Menu Bar RAM** shows the measured WebContent total in the macOS menu bar. This setting persists. The sum includes shared processes once and excludes unavailable readings.

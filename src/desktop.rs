@@ -245,6 +245,9 @@ fn action(w: &Tab, cmd: &str) -> tauri::Result<()> {
     let host = w.window();
     let menu_tab =
         |label: &str| Tab::get(app, label).filter(|tab| strip::in_menu_window(host.label(), tab));
+    if let Some(name) = cmd.strip_prefix("worksets/open/") {
+        return crate::worksets::load(app, name);
+    }
     if let Some(command) = cmd.strip_prefix("alias/") {
         if let Some((id, input)) = command.split_once('/') {
             if let Some(tab) = menu_tab(id) {
@@ -405,6 +408,7 @@ pub fn overview(w: &Tab) -> tauri::Result<()> {
         .map(|item| (item.title, format!("recent/{}", item.id)))
         .collect();
     group(raw, 2, recent);
+    group(raw, 3, crate::worksets::rows(app));
     unsafe { fp_show_home(raw) }
     Ok(())
 }

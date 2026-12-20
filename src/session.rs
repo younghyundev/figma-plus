@@ -168,6 +168,16 @@ fn metadata(text: &str, index: usize) -> Option<(TabGroup, &str)> {
 }
 
 pub fn parse(data: &str) -> Vec<Window> {
+    decode(data, true)
+}
+
+// A manual save has no startup budget. Resolve duplicates against live tabs later.
+pub fn parse_set(data: &str) -> Option<Vec<Window>> {
+    let windows = decode(data, false);
+    (!windows.is_empty() && windows.iter().all(|w| !w.tabs.is_empty())).then_some(windows)
+}
+
+fn decode(data: &str, startup: bool) -> Vec<Window> {
     let mut seen = std::collections::HashSet::new();
     let mut windows = Vec::new();
     let mut current = Window::default();
@@ -213,7 +223,7 @@ pub fn parse(data: &str) -> Vec<Window> {
         if line != HOME && document(&url).as_deref() != Some(line) {
             continue;
         }
-        if identity(&url).is_some_and(|id| !seen.insert(id)) {
+        if startup && identity(&url).is_some_and(|id| !seen.insert(id)) {
             continue;
         }
         if let Some(s) = set.filter(|_| !pinned) {
@@ -232,7 +242,7 @@ pub fn parse(data: &str) -> Vec<Window> {
         }
         current.tabs.push((url, pinned));
         count += 1;
-        if count == LIMIT {
+        if startup && count == LIMIT {
             break;
         }
     }
