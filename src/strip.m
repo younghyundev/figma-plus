@@ -70,23 +70,13 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (NSMenu *)menuForTab:(FPCell *)tab;
 @end
 
-@interface FPCell : NSButton
-@property(copy) NSString *key;
-@property(copy) NSString *name,*alias;
-@property(copy) NSString *symbol;
-@property(copy) NSString *ram;
-@property(strong) FPGroupHeader *group;
-@property NSInteger tintIndex,warning;
-@property BOOL selectedTab;
-@property(nonatomic) BOOL hovering;
-@property(strong) NSButton *closeButton;
-@property(strong) NSTrackingArea *tracking;
-@end
+#import "preview.h"
 #import "tab_color.h"
 @interface FPStrip (AliasLookup)
 - (FPCell *)lookup:(NSString *)key;
 @end
 #import "alias.h"
+#import "preview_ui.h"
 @implementation FPCell
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)updateTrackingAreas {
@@ -100,10 +90,12 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
 - (void)mouseEntered:(NSEvent *)event { self.hovering=YES; self.needsDisplay=YES; self.closeButton.hidden=NO; }
 - (void)mouseExited:(NSEvent *)event { self.hovering=NO; self.needsDisplay=YES; self.closeButton.hidden=!self.selectedTab; }
 - (void)setHovering:(BOOL)value {
+    previewHover(self,value);
     _hovering=value; self.group.needsDisplay=YES;
 }
 - (BOOL)mouseDownCanMoveWindow { return NO; }
 - (NSMenu *)menuForEvent:(NSEvent *)event {
+    dismissPreview();
     FPStrip *strip=self.target;
     if (strip.invoke) strip.invoke([@"group/context/" stringByAppendingString:self.key]);
     return [(FPStrip *)self.target menuForTab:self];
@@ -112,6 +104,7 @@ static NSButton *control(NSString *symbol,NSString *hint,id target,SEL selector)
     [NSMenu popUpContextMenu:[self menuForEvent:event] withEvent:event forView:self];
 }
 - (void)mouseDown:(NSEvent *)event {
+    dismissPreview();
     if (event.modifierFlags & NSEventModifierFlagControl) {
         [self rightMouseDown:event];
         return;
@@ -314,6 +307,7 @@ static NSComparisonResult dragOrder(NSView *a, NSView *b, void *context) {
     }
 }
 - (void)dragCell:(FPCell *)cell event:(NSEvent *)down {
+    dismissPreview();
     if (!self.invoke) return;
     self.invoke((down.modifierFlags & NSEventModifierFlagShift) ?
         [@"group/shift/" stringByAppendingString:cell.key] : @"group/clear/");
@@ -653,6 +647,7 @@ enum { FPFigma=4 };
         self.home.accessibilityValue=home ? @YES : @NO;
         for (FPCell *cell in self.cells) {
             cell.selectedTab=cell==c;
+            if (cell==c && cell.hovering) previewHover(cell,YES);
             cell.closeButton.hidden=!(cell.selectedTab || cell.hovering);
             cell.needsDisplay=YES;
         }
@@ -769,6 +764,7 @@ enum { FPFigma=4 };
     for (FPGroupHeader *header in self.headers.allValues) [header checkEditorAnchor];
 }
 - (BOOL)checkCount:(NSUInteger)count measured:(NSUInteger)measured {
+    if (!checkPreviewPanel()) return NO;
     [self layoutSubtreeIfNeeded];
     NSUInteger readings=[self.homeRAM hasSuffix:@" MiB"] ? 1 : 0;
     NSView *homeHit=[self hitTest:[self convertPoint:NSMakePoint(100,19) toView:self.superview]];

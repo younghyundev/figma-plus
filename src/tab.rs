@@ -124,6 +124,7 @@ impl Tab {
             .unwrap_or_else(|| self.host.clone())
     }
     pub fn forget(app: &AppHandle, id: &str) {
+        crate::preview::forget(id);
         crate::ram_warning::forget(app, id);
         let record = app.state::<Registry>().lock().unwrap().remove(id);
         if let Some(Record {

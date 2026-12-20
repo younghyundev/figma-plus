@@ -289,6 +289,7 @@ pub fn select(w: &Tab) -> tauri::Result<()> {
     if let Some(old) = previous.filter(|t| t.label() != w.label() && !t.crashed() && !t.sleeping())
     {
         let old_view = old.view()?;
+        crate::preview::capture(old.label(), &old_view);
         old_view.hide()?;
         desktop::refresh_rate(&old_view, false);
     }

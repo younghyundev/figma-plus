@@ -57,6 +57,8 @@ Choose **Help → Troubleshooting → Reload All Tabs** after Figma finishes syn
 | Control Tab or Control Shift Tab | Move forward or backward |
 | ⌘⇧O | Open a copied Figma HTTPS link |
 
+Hover over an inactive tab to see its last screen, file name, alias and memory or sleep status. If the tab has crashed, the preview says so. Until a snapshot is available, you’ll see **No preview**. The app keeps up to 40 snapshots in memory across all windows, including private windows. It never saves them to disk. Closing a tab clears its snapshot.
+
 Right-click an unpinned tab and choose **Add to Tab Group → New Tab Group** or pick an existing group. To group several tabs, click the first tab, then Shift-click each additional unpinned tab. Shift-click a selected tab to deselect it. Right-click any selected tab and choose a new or existing group. Click a tab without Shift or click an empty part of the tab bar to clear the selection.
 
 Right-click a tab and choose **Tab Color** (탭 색상). Pick one of eight colors or choose **None** to clear it. Shift-click additional tabs, then right-click any selected tab and choose **Tab Color** to color them all. Right-clicking an unselected tab clears the selection and lets you color only that tab. Pinned tabs can have colors too. Each tab keeps its color when you move it between groups or windows.
