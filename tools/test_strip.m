@@ -1,4 +1,4 @@
-// clang -fobjc-arc -framework AppKit tools/test_strip.m src/groups.m -o /tmp/test_strip
+// clang -fobjc-arc -framework AppKit -framework WebKit -framework CoreGraphics tools/test_strip.m src/groups.m -o /tmp/test_strip
 #import "../src/strip.m"
 
 void fp_register_strip(FPStrip *strip) { (void)strip; }
@@ -264,6 +264,105 @@ static void checkAliasEditor(void) {
     NSCAssert([aliasEditorValue(@"Draft",@"★ Local") isEqual:@"★ Local"],@"Literal star");
 }
 
+bool fp_preview_current(const char *key,const char *label) {
+    return !strcmp(key,"1") && !strcmp(label,"live");
+}
+
+static void checkSnapshots(void) {
+    NSCAssert(periodicTarget(YES,YES,NO,NO),@"Visible selection");
+    NSCAssert(!periodicTarget(NO,YES,NO,NO),@"Inactive app");
+    NSCAssert(!periodicTarget(YES,NO,NO,NO),@"Invisible window");
+    NSCAssert(!periodicTarget(YES,YES,YES,NO),@"Minimized window");
+    NSCAssert(!periodicTarget(YES,YES,NO,YES),@"Hidden tab");
+    NSImage *image=[[NSImage alloc] initWithSize:NSMakeSize(20,10)];
+    for (int i=0;i<41;i++) {
+        NSString *key=@(i).stringValue;
+        finishSnapshot(key,beginSnapshot(key),image);
+    }
+    NSCAssert(snapshots.count==40 && !snapshots[@"0"] && snapshots[@"1"],@"Eviction");
+    NSObject *late=beginSnapshot(@"1");
+    finishSnapshot(@"1",beginSnapshot(@"1"),nil);
+    NSCAssert(snapshots[@"1"]==image,@"Failed capture replaced image");
+    NSImage *other=[[NSImage alloc] initWithSize:NSMakeSize(10,10)];
+    NSURL *url=[NSURL URLWithString:@"https://www.figma.com/"];
+    completePreview(@"1",@"live",late,url,other);
+    NSCAssert(snapshots[@"1"]==image,@"Superseded request");
+    completePreview(@"1",@"live",beginSnapshot(@"1"),[NSURL URLWithString:@"about:blank"],other);
+    NSCAssert(snapshots[@"1"]==image,@"Blank page replaced image");
+    completePreview(@"1",@"old",beginSnapshot(@"1"),url,other);
+    NSCAssert(snapshots[@"1"]==image,@"Replaced renderer");
+    completePreview(@"1",@"live",beginSnapshot(@"1"),url,other);
+    NSCAssert(snapshots[@"1"]==other,@"Live renderer");
+    late=beginSnapshot(@"1");
+    fp_forget_preview("1");
+    finishSnapshot(@"1",late,image);
+    NSCAssert(!snapshots[@"1"] && snapshots.count==39,@"Closed tab returned");
+    for (NSString *key in snapshots.allKeys) fp_forget_preview(key.UTF8String);
+}
+
+static void checkPreviews(FPStrip *strip) {
+    FPCell *active=strip.cells[0],*first=strip.cells[1],*next=strip.cells[2];
+    FPCell *sample=[FPCell new];
+    sample.name=@"★ File – Figma"; sample.alias=@"★ Local"; sample.ram=@"◌";
+    NSArray *expected=@[@"Local",@"File",localized(@"Deep sleep",@"깊은 절전")];
+    NSCAssert([previewLines(sample) isEqual:expected],@"Alias or sleep");
+    sample.ram=@"⚠";
+    NSCAssert([previewLines(sample).lastObject isEqual:localized(@"Tab crashed",@"탭 충돌")],@"Crash");
+    NSCAssert([previewLines(first).lastObject isEqual:@"RAM · 334 MiB"],@"RAM");
+    NSCAssert(checkPreviewPanel(),@"Panel smoke");
+    NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:strip.window.windowNumber context:nil
+        eventNumber:1 clickCount:1 pressure:1];
+    [active mouseEntered:event];
+    NSCAssert(!previewTimer && !previewPanel,@"Selected tab");
+    [active mouseExited:event];
+    NSClipView *clip=strip.scroll.contentView;
+    NSPoint origin=clip.bounds.origin;
+    [clip setBoundsOrigin:NSMakePoint(NSMidX(first.frame),origin.y)];
+    NSCAssert(NSMinX(first.visibleRect)>0,@"Partially clipped tab");
+    [first mouseEntered:event];
+    [previewTimer fire];
+    NSRect edge=[strip.window convertRectToScreen:[clip convertRect:clip.bounds toView:nil]];
+    NSCAssert(previewPanel.visible && fabs(NSMinX(previewPanel.frame)-NSMinX(edge)+1)<1,@"Clipped anchor");
+    CGEventRef wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,0,1);
+    [NSApp sendEvent:[NSEvent eventWithCGEvent:wheel]];
+    CFRelease(wheel);
+    NSCAssert(!previewPanel && !previewMonitor,@"Scroll dismissal");
+    [clip setBoundsOrigin:origin];
+    [first mouseExited:event];
+    [first mouseEntered:event];
+    NSCAssert(!previewPanel && previewTimer && !first.toolTip,@"Delay");
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.7]];
+    NSCAssert(previewPanel.visible && !previewPanel.keyWindow,@"Delayed panel");
+    NSBox *box=(NSBox *)previewPanel.contentView;
+    NSTextField *empty=box.contentView.subviews.firstObject;
+    NSCAssert([empty.stringValue isEqual:localized(@"No preview",@"미리보기 없음")],@"Placeholder");
+    NSImage *image=[[NSImage alloc] initWithSize:NSMakeSize(320,180)];
+    finishSnapshot(first.key,beginSnapshot(first.key),image);
+    box=(NSBox *)previewPanel.contentView;
+    NSCAssert([box.contentView.subviews.firstObject isKindOfClass:NSImageView.class],@"Image");
+    [first mouseExited:event];
+    fp_forget_preview(first.key.UTF8String);
+    NSCAssert(!previewPanel && first.toolTip,@"Exit");
+    [next mouseEntered:event];
+    NSCAssert(previewPanel.visible && previewCell==next,@"Immediate handoff");
+    [next menuForEvent:event];
+    NSCAssert(!previewPanel,@"Context menu");
+    [next mouseExited:event];
+    [next mouseEntered:event];
+    [previewTimer fire];
+    NSCAssert(previewPanel.visible,@"Before click");
+    [next mouseDown:event];
+    NSCAssert(!previewPanel,@"Click");
+    [next mouseExited:event];
+    [first mouseEntered:event];
+    [previewTimer fire];
+    NSCAssert(previewPanel.visible,@"Before drag");
+    [strip dragCell:first event:event];
+    NSCAssert(!previewPanel,@"Drag");
+    [first mouseExited:event];
+}
+
 int main(void) {
     @autoreleasepool {
         checkAliasEditor();
@@ -283,6 +382,8 @@ int main(void) {
         for (NSUInteger i=0;i<names.count;i++)
             [strip update:@(i).stringValue title:names[i] icon:@"◆" ram:@"334 MiB" active:i==0];
         checkTitles(strip,names);
+        checkSnapshots();
+        checkPreviews(strip);
         checkCloseButton(strip);
         strip.invoke=^(NSString *command){ (void)command; };
         NSEvent *(^mouse)(NSEventType,CGFloat)=^NSEvent *(NSEventType type,CGFloat x){

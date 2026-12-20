@@ -22,6 +22,7 @@ mod notify;
 mod picker;
 mod policy;
 mod preload;
+mod preview;
 mod ram_warning;
 mod session;
 mod tabs;
@@ -475,6 +476,9 @@ fn main() {
                             policy::run_scheduled(&app);
                             let used=memory::refresh(&app);
                             preload::tick(&app,used);
+                            if tick % 2 == 0 {
+                                preview::periodic(&app);
+                            }
                             if tick == 0 || tick == 3 {
                                 tabs::snapshot(&app);
                             }

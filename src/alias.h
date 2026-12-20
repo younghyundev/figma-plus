@@ -30,11 +30,13 @@ static void updateCaption(FPCell *c,NSString *title,NSString *alias,NSString *sy
     c.name=title; c.alias=alias; c.symbol=symbol;
     if (ram) c.ram=ram;
     NSString *usage=[c.ram isEqual:@"◌"] ? localized(@"Deep sleep · Select to reload",@"깊은 절전 · 선택하면 다시 열립니다") : c.ram;
-    c.toolTip=[NSString stringWithFormat:@"%@  ·  %@",c.name,usage];
-    if (warning) c.toolTip=[c.toolTip stringByAppendingFormat:
+    c.captionHint=[NSString stringWithFormat:@"%@  ·  %@",c.name,usage];
+    if (warning) c.captionHint=[c.captionHint stringByAppendingFormat:
         localized(@"\nRAM Warning: %ld GiB reached",@"\nRAM 경고: %ld GiB 넘음"),(long)warning];
-    c.accessibilityLabel=alias ? [NSString stringWithFormat:@"%@  ·  %@",alias,c.toolTip] : c.toolTip;
+    if (!c.hovering || c.selectedTab) c.toolTip=c.captionHint;
+    c.accessibilityLabel=alias ? [NSString stringWithFormat:@"%@  ·  %@",alias,c.captionHint] : c.captionHint;
     c.needsDisplay=YES;
+    refreshPreview(c.key);
 }
 
 @implementation FPStrip (AliasEditor)
