@@ -14,20 +14,41 @@ static NSString *const page=@"https://www.figma.com/robots.txt";
 static NSMenuItem *toggle, *line;
 static NSDictionary *labels;
 static NSString *ramSession;
-extern void fp_ram_open(const char *);
+extern void fp_ram_open(const char *, bool);
+static NSString *const ramCategory=@"figma-plus.ram";
+static NSString *const ramSleep=@"figma-plus.ram.sleep";
+static NSSet<UNNotificationCategory *> *categories;
 
 static BOOL ramWarning(NSDictionary *info) {
     return [info[@"kind"] isEqual:@"ram"];
 }
 
+typedef NS_ENUM(NSInteger, FPResponse) { Ignore, OpenLink, OpenTab, SleepTab };
+
+static FPResponse responseFor(NSDictionary *info, NSString *action, NSString *session) {
+    BOOL click=[action isEqual:UNNotificationDefaultActionIdentifier];
+    if (!ramWarning(info)) return click ? OpenLink : Ignore;
+    if (![session isEqual:info[@"session"]]) return Ignore;
+    if ([action isEqual:ramSleep]) return SleepTab;
+    return click ? OpenTab : Ignore;
+}
+
 bool fp_check_notification_kinds(void) {
-    return ramWarning(@{@"kind":@"ram",@"tab":@"tab-1"}) &&
-        !ramWarning(@{@"openUrl":@"https://www.figma.com/"}) && !ramWarning(@{});
+    NSDictionary *ram=@{@"kind":@"ram",@"tab":@"tab-1",@"session":@"current"};
+    NSDictionary *link=@{@"openUrl":@"https://www.figma.com/"};
+    NSString *click=UNNotificationDefaultActionIdentifier;
+    return responseFor(ram,click,@"current")==OpenTab &&
+        responseFor(ram,@"figma-plus.ram.sleep",@"current")==SleepTab &&
+        responseFor(ram,UNNotificationDismissActionIdentifier,@"current")==Ignore &&
+        responseFor(ram,click,@"old")==Ignore && responseFor(ram,ramSleep,@"old")==Ignore &&
+        responseFor(link,click,@"current")==OpenLink && responseFor(link,ramSleep,@"current")==Ignore &&
+        !ramWarning(@{});
 }
 
 void fp_ram_notify(const char *key,const char *name,double gib) {
     if (!ramSession) return;
     UNMutableNotificationContent *content=[UNMutableNotificationContent new];
+    content.categoryIdentifier=ramCategory;
     content.title=text(@"RAM Warning",@"RAM 경고");
     content.body=[NSString stringWithFormat:text(@"%@ is using %.2f GiB of RAM.",@"%@ · RAM %.2f GiB 사용 중"),@(name),gib];
     content.userInfo=@{@"kind":@"ram",@"tab":@(key),@"session":ramSession};
@@ -226,14 +247,14 @@ static void status(NSString *key) {
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center didReceiveNotificationResponse:(UNNotificationResponse *)response
     withCompletionHandler:(void (^)(void))done {
     dispatch_async(dispatch_get_main_queue(),^{
-        if ([response.actionIdentifier isEqual:UNNotificationDefaultActionIdentifier]) {
-            NSDictionary *info=response.notification.request.content.userInfo;
-            if (ramWarning(info)) {
-                if ([ramSession isEqual:info[@"session"]] && valid(info[@"tab"],128))
-                    fp_ram_open([info[@"tab"] UTF8String]);
-                done();
-                return;
-            }
+        NSDictionary *info=response.notification.request.content.userInfo;
+        FPResponse action=responseFor(info,response.actionIdentifier,ramSession);
+        if (action==OpenTab || action==SleepTab) {
+            // The sync confirmation can keep the main thread in a modal loop.
+            done();
+            if (valid(info[@"tab"],128)) fp_ram_open([info[@"tab"] UTF8String],action==SleepTab);
+            return;
+        } else if (action==OpenLink) {
             [NSApp activateIgnoringOtherApps:YES];
             NSString *url=response.notification.request.content.userInfo[@"openUrl"];
             if (valid(url,8192) && url.length) fp_notify_link(url.UTF8String,true);
@@ -260,16 +281,27 @@ void fp_install_notifications(NSMenu *menu, BOOL isolated) {
     line=[menu insertItemWithTitle:@"" action:NULL keyEquivalent:@"" atIndex:4];
     line.enabled=NO;
     [menu insertItem:NSMenuItem.separatorItem atIndex:5];
+    UNNotificationAction *sleep=[UNNotificationAction actionWithIdentifier:ramSleep
+        title:text(@"Sleep",@"잠재우기") options:UNNotificationActionOptionForeground];
+    categories=[NSSet setWithObject:[UNNotificationCategory categoryWithIdentifier:ramCategory
+        actions:@[sleep] intentIdentifiers:@[] options:UNNotificationCategoryOptionNone]];
     if (!isolated && NSBundle.mainBundle.bundleIdentifier) {
         ramSession=NSUUID.UUID.UUIDString;
-        UNUserNotificationCenter.currentNotificationCenter.delegate=client;
+        UNUserNotificationCenter *center=UNUserNotificationCenter.currentNotificationCenter;
+        center.delegate=client;
+        [center setNotificationCategories:categories];
     }
     if (!isolated && fp_notify_enabled()) [client configure:YES];
     else status(@"off");
 }
 
 BOOL fp_notifications_smoke(NSMenu *menu) {
-    return menu.numberOfItems>=6 && [menu itemAtIndex:3]==toggle && [menu itemAtIndex:4]==line &&
+    UNNotificationCategory *ram=categories.anyObject;
+    UNNotificationAction *sleep=ram.actions.firstObject;
+    return [ram.identifier isEqual:ramCategory] && ram.actions.count==1 &&
+        [sleep.identifier isEqual:ramSleep] && [sleep.title isEqual:text(@"Sleep",@"잠재우기")] &&
+        (sleep.options & UNNotificationActionOptionForeground) != 0 &&
+        menu.numberOfItems>=6 && [menu itemAtIndex:3]==toggle && [menu itemAtIndex:4]==line &&
         [menu itemAtIndex:5].separatorItem && !line.enabled && toggle.state==NSControlStateValueOff &&
         [line.title isEqual:text(@"Status: Off",@"상태: 꺼짐")] && !client.view;
 }

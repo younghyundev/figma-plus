@@ -69,7 +69,7 @@ Drag the group name along the tab bar to move all its tabs together, even when t
 
 Each native tab shows its WebContent RAM footprint in MiB on the right, refreshed every five seconds. A dash means no measurement is available. Tabs sharing one process show the same footprint. Use ⌘⇧M for the deduplicated total.
 
-When a document uses 3 GiB or more, its RAM reading turns orange and macOS sends one notification. Click it to select the tab. Tabs that share a process share one notification. You’ll get another only if usage drops below the threshold and reaches it again. Choose **Tabs → RAM Warning** to set the threshold to 2, 3, 4 or 6 GiB or turn warnings off. The app remembers your choice.
+When a document uses 3 GiB or more, its RAM reading turns orange and macOS sends one notification. Click the notification to select the tab, or choose **Sleep** to open the same sync confirmation as **Deep Sleep…**. Tabs that share a process share one notification. You’ll get another only if usage drops below the threshold and reaches it again. Choose **Tabs → RAM Warning** to set the threshold to 2, 3, 4 or 6 GiB or turn warnings off. The app remembers your choice.
 
 Press ⌘⇧M and choose **View History…** to see each document’s current, peak and average RAM usage over the last 24 hours. Each bar shows the peak for a 10-minute period. A gap means there were no readings during that period. The app keeps the 200 most recently measured documents. Reopening one continues its history. The app keeps this history in memory only until you quit and never writes it to disk.
 
