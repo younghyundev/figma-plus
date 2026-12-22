@@ -47,5 +47,7 @@ jobs:
             cargo-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
+      # Update, quit and link tests that need no window. They use hdiutil.
+      - run: sh tools/test_objc.sh
       - run: sh package.sh
       # Smoke tests need a window and network access and are unreliable on hosted runners.

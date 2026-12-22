@@ -26,6 +26,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/update_download.m");
     println!("cargo:rerun-if-changed=src/self_update.m");
     println!("cargo:rerun-if-changed=src/self_update.h");
+    println!("cargo:rerun-if-changed=src/update_signature.h");
+    println!("cargo:rerun-if-changed=src/update_signature.m");
     println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
     println!("cargo:rustc-link-lib=framework=UserNotifications");
     println!("cargo:rerun-if-changed=src/notify.m");
@@ -36,6 +38,7 @@ fn main() {
         .file("src/controls.m")
         .file("src/update.m")
         .file("src/update_download.m")
+        .file("src/update_signature.m")
         .file("src/notify.m")
         .file("src/self_update.m")
         .file("src/groups.m")

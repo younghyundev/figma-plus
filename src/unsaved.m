@@ -3,36 +3,43 @@
 #import <objc/runtime.h>
 
 extern int fp_korean(void);
-extern int fp_quit_approved(void);
+extern int fp_request_quit(void);
 extern void fp_begin_quit(void);
 
 static NSApplicationTerminateReply shouldTerminate(__unused id delegate, __unused SEL selector,
                                                    __unused NSApplication *app) {
-    if (fp_quit_approved()) return NSTerminateNow;
+    // Record the outstanding reply now. A decision that finishes before the
+    // queued start must still answer, or AppKit waits forever.
+    if (fp_request_quit()) return NSTerminateNow;
     dispatch_async(dispatch_get_main_queue(), ^{ fp_begin_quit(); });
     return NSTerminateLater;
 }
 
-// Both exit paths run on the main thread. Tao can stop the loop without
-// posting WillTerminate, and a native quit can arrive before it stops.
-void fp_finish_exit(int allow) {
+// The only place that replaces the app with a staged update, or cleans up a
+// preparation, at exit. Tauri's RunEvent::Exit calls it after the event loop
+// ends and before Tao calls process::exit, including after the last window
+// closes; AppKit's WillTerminate covers terminate:. Both run on the main
+// thread before exit(), so no C exit handler is needed. replace=0 (an
+// abnormal exit code) cleans up the same way but never replaces the app.
+void fp_commit_exit(int replace) {
     static BOOL committed;
-    if (allow && committed) return;
-    committed=allow!=0;
-    fp_finish_install(allow);
+    if (committed || !NSThread.isMainThread) return;
+    committed = YES;
+    @autoreleasepool {
+        fp_exit_install(replace);
+    }
 }
 
 // Tao only implements applicationWillTerminate. Dock Quit can bypass ExitRequested.
 int fp_install_quit(void) {
-    // Commit only when AppKit actually exits, never on a revocable decision.
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification
-        object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){ fp_finish_exit(1); }];
+        object:NSApp queue:nil usingBlock:^(__unused NSNotification *note){ fp_commit_exit(1); }];
     return class_addMethod(object_getClass(NSApp.delegate), @selector(applicationShouldTerminate:),
                            (IMP)shouldTerminate, "Q@:@");
 }
 
 void fp_reply_quit(int allow) {
-    if (!allow) fp_finish_exit(0);
+    if (!allow) fp_cancel_install();
     [NSApp replyToApplicationShouldTerminate:allow != 0];
 }
 

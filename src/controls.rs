@@ -165,7 +165,7 @@ fn controls_failure(code: i32) -> String {
         25 => "update tooltip missing",
         26 => "update button frame empty",
         27 => "install dialog default or Escape binding",
-        28 => "update checksum parsing",
+        28 => "update feed parsing, signature stripping or tag check",
         30 => "View menu missing",
         31 => "View menu too short",
         32 => "scale separator missing",
@@ -184,6 +184,8 @@ fn controls_failure(code: i32) -> String {
         53 => "webview refused first responder",
         54 => "active webview window is not key",
         55 => "notification menu, default state or hidden webview",
+        56 => "built-in update public key",
+        57 => "update signature round trip",
         100..=179 | 200..=239 => {
             let step = ((code % 100) / 10) as usize;
             let key = if code >= 200 {
@@ -267,8 +269,26 @@ mod tests {
         fn fp_test_scale_shortcuts() -> i32;
         fn fp_test_reload_slots() -> i32;
         fn fp_test_reload_target() -> i32;
-        fn fp_validate_json(bytes: *const u8, len: usize) -> i32;
+        fn fp_validate_json(bytes: *const u8, len: usize, key: *const u8, key_len: usize) -> i32;
     }
+
+    fn validate(json: &str, key: Option<&[u8]>) -> i32 {
+        let (ptr, len) = key.map_or((std::ptr::null(), 0), |k| (k.as_ptr(), k.len()));
+        unsafe { fp_validate_json(json.as_ptr(), json.len(), ptr, len) }
+    }
+
+    fn hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    // A throwaway key pair made with openssl for this test only; the private
+    // key was discarded. The signature covers version 1.10.0, "a" * 64, the
+    // DMG URL and the tag page (figma-plus-update-v2).
+    const TEST_KEY: &str = "04b7fd21a16569f1d46bf511a6970345f40855a6a369675b4c35e3eeca22a95b262cb021b1df6a5e615de4455008f68eb9f7429151537a5a0b62727fe791be620b";
+    const TEST_SIGNATURE: &str = "MEYCIQDafyX3H9zXR912wU+w0ohfYl3EPyhLJBPgq6gmyVGnfwIhALnVittj38lW+yUgWanHjOO+lKOhcZCp3PkNph6WsNGQ";
 
     #[test]
     fn scale_shortcuts_prefer_base_keys_across_layouts() {
@@ -320,7 +340,7 @@ mod tests {
 
     #[test]
     fn response_requires_valid_strings_and_newer_version() {
-        let check = |s: &str| unsafe { fp_validate_json(s.as_ptr(), s.len()) };
+        let check = |s: &str| validate(s, None);
         let json = r#"{"version":"1.10.0","url":"https://github.com/younghyundev/figma-plus/releases/tag/v1.10.0"}"#;
         assert_eq!(check(json), 1);
         for hash in ["bad", &"a".repeat(64)] {
@@ -343,18 +363,50 @@ mod tests {
     }
 
     #[test]
-    fn only_exact_release_asset_enables_download() {
+    fn only_signed_exact_release_asset_enables_download() {
         let dmg = "https://github.com/younghyundev/figma-plus/releases/download/v1.10.0/figma-plus-1.10.0-universal.dmg";
-        let check = |url: &str, hash: &str| {
-            let feed = format!(
-                r#"{{"version":"1.10.0","url":"https://github.com/younghyundev/figma-plus/releases/tag/v1.10.0","sha256":"{hash}","dmg":"{url}"}}"#
-            );
-            unsafe { fp_validate_json(feed.as_ptr(), feed.len()) }
-        };
+        let key = hex(TEST_KEY);
         let hash = "a".repeat(64);
-        assert_eq!(check(dmg, &hash), 2);
-        assert_eq!(check(dmg, "bad"), 1);
+        let feed = |version: &str, url: &str, hash: &str, signature: &str| {
+            format!(
+                r#"{{"version":"{version}","url":"https://github.com/younghyundev/figma-plus/releases/tag/v{version}","sha256":"{hash}","dmg":"{url}","signature":"{signature}"}}"#
+            )
+        };
+        let signed = feed("1.10.0", dmg, &hash, TEST_SIGNATURE);
+        assert_eq!(validate(&signed, Some(&key)), 2);
+        // The built-in keys do not trust the test key.
+        assert_eq!(validate(&signed, None), 1);
+        let other = hex(&TEST_KEY.replacen("04b7", "04b8", 1));
+        assert_eq!(validate(&signed, Some(&other)), 1);
+        let flipped = TEST_SIGNATURE.replace("MEYCIQDa", "MEYCIQDb");
         for bad in [
+            feed("1.10.0", dmg, &hash, ""),
+            feed("1.10.0", dmg, &hash, &flipped),
+            feed("1.10.0", dmg, &hash, &format!("{TEST_SIGNATURE}\\n")),
+            feed("1.10.0", dmg, &"b".repeat(64), TEST_SIGNATURE),
+            feed("1.10.0", dmg, &hash.to_uppercase(), TEST_SIGNATURE),
+            feed(
+                "1.10.1",
+                &dmg.replace("1.10.0", "1.10.1"),
+                &hash,
+                TEST_SIGNATURE,
+            ),
+            signed.replace(r#","signature":"#, r#","signatures":"#),
+        ] {
+            assert_eq!(validate(&bad, Some(&key)), 1, "{bad}");
+        }
+        // The release page must be the version's tag page, signed or not.
+        for page in [
+            "/tag/v1.10.0-fake",
+            "/tag/v1.10.1",
+            "/download/v1.10.0/evil.dmg",
+        ] {
+            let bad = signed.replace("/tag/v1.10.0", page);
+            assert_eq!(validate(&bad, Some(&key)), -1, "{bad}");
+            let bad = feed("1.10.0", dmg, &hash, "").replace("/tag/v1.10.0", page);
+            assert_eq!(validate(&bad, None), -1, "{bad}");
+        }
+        for url in [
             dmg.replace("https:", "http:"),
             dmg.replace("github.com", "github.com@evil.test"),
             dmg.replace("/figma-plus/", "/figma-webview/"),
@@ -364,7 +416,11 @@ mod tests {
             format!("{dmg}#x"),
             format!(r"{dmg}\u0000"),
         ] {
-            assert_eq!(check(&bad, &hash), 1);
+            assert_eq!(
+                validate(&feed("1.10.0", &url, &hash, TEST_SIGNATURE), Some(&key)),
+                1,
+                "{url}"
+            );
         }
     }
 

@@ -1,4 +1,12 @@
-// clang -fobjc-arc -framework AppKit tools/test_self_update.m -o /tmp/test-update
+// clang -fobjc-arc -framework AppKit -framework Security tools/test_self_update.m -o /tmp/test-update
+// /tmp/test-update verify <latest.json> <X9.63 key hex> checks a feed signed elsewhere.
+#import <Foundation/Foundation.h>
+static NSMutableDictionary *fixtureDefaults;
+#define FP_UPDATE_DEFAULTS fixtureDefaults
+static NSArray<NSData *> *fixtureKeys;
+static NSArray<NSData *> *testKeys(void) { return fixtureKeys; }
+#define FP_TRUSTED_KEYS testKeys
+#import "../src/update_signature.m"
 #import "../src/self_update.m"
 #import "../src/unsaved.m"
 static NSURL *cacheRoot;
@@ -18,7 +26,7 @@ static NSURL *cacheRoot;
 // No application or real quit dialogs in the standalone fixture.
 static int quitting;
 int fp_quit_in_progress(void) { return quitting; }
-int fp_quit_approved(void) { return 0; }
+int fp_request_quit(void) { return 0; }
 int fp_korean(void) { return 0; }
 void fp_begin_quit(void) {}
 @implementation FPAlert
@@ -44,6 +52,74 @@ static void fake(NSURL *url, NSString *version) {
     assert([plist writeToURL:child(url,@"Contents/Info.plist") error:nil]);
 }
 
+static SecKeyRef signingKey;
+
+static NSString *signBytes(NSData *message) {
+    NSData *signature=CFBridgingRelease(SecKeyCreateSignature(signingKey,
+        kSecKeyAlgorithmECDSASignatureMessageX962SHA256,(__bridge CFDataRef)message,NULL));
+    return [signature base64EncodedStringWithOptions:0];
+}
+
+static NSDictionary *sign(NSDictionary *release) {
+    NSMutableDictionary *signed_=[release mutableCopy];
+    NSData *message=fp_release_message(release);
+    assert(message);
+    signed_[@"signature"]=signBytes(message);
+    return signed_;
+}
+
+static void testSignature(void) {
+    NSDictionary *spec=@{(id)kSecAttrKeyType:(id)kSecAttrKeyTypeECSECPrimeRandom,(id)kSecAttrKeySizeInBits:@256};
+    signingKey=SecKeyCreateRandomKey((__bridge CFDictionaryRef)spec,NULL);
+    SecKeyRef pub=SecKeyCopyPublicKey(signingKey);
+    fixtureKeys=@[CFBridgingRelease(SecKeyCopyExternalRepresentation(pub,NULL))];
+    CFRelease(pub);
+    assert(fixtureKeys[0].length==65 && fp_update_keys_ok() && builtInKeys().count==1);
+    NSString *hash=[@"" stringByPaddingToLength:64 withString:@"c" startingAtIndex:0];
+    NSString *dmg=[releases stringByAppendingString:@"/download/v1.2.3/figma-plus-1.2.3-universal.dmg"];
+    NSString *page=[releases stringByAppendingString:@"/tag/v1.2.3"];
+    NSDictionary *release=@{@"version":@"1.2.3",@"sha256":hash,@"dmg":dmg,@"url":page};
+    NSString *expected=[NSString stringWithFormat:@"figma-plus-update-v2\n1.2.3\n%@\n%@\n%@\n",hash,dmg,page];
+    assert([fp_release_message(release) isEqual:[expected dataUsingEncoding:NSUTF8StringEncoding]]);
+    NSDictionary *good=sign(release);
+    assert(fp_release_signed(good) && fp_release_signed_by(good,fixtureKeys));
+    // A second key in the list still verifies, for key rotation.
+    assert(fp_release_signed_by(good,@[builtInKeys()[0],fixtureKeys[0]]));
+    assert(!fp_release_signed_by(good,builtInKeys()) && !fp_release_signed_by(good,@[]));
+    assert(!fp_release_signed(release) && !fp_release_signed(nil) && !fp_release_signed((id)@"x"));
+    NSMutableArray *bad=[NSMutableArray array];
+    for (NSString *field in @[@"version",@"sha256",@"dmg",@"url",@"signature"]) {
+        NSMutableDictionary *copy=[good mutableCopy];
+        [copy removeObjectForKey:field];
+        [bad addObject:copy];
+    }
+    NSString *other=[@"" stringByPaddingToLength:64 withString:@"d" startingAtIndex:0];
+    NSString *sig=good[@"signature"];
+    for (NSArray *change in @[@[@"version",@"1.2.4"],@[@"sha256",other],@[@"sha256",hash.uppercaseString],
+          @[@"dmg",[dmg stringByAppendingString:@"?x"]],@[@"version",@123],@[@"signature",@123],
+          @[@"url",[page stringByAppendingString:@"-fake"]],@[@"url",[releases stringByAppendingString:@"/tag/v1.2.4"]],
+          @[@"url",[releases stringByAppendingString:@"/download/v1.2.3/evil.dmg"]],
+          @[@"signature",[sig stringByAppendingString:@"\n"]],@[@"signature",[@" " stringByAppendingString:sig]],
+          @[@"signature",@"!!!!"],@[@"signature",[@"" stringByPaddingToLength:200 withString:@"A" startingAtIndex:0]],
+          @[@"signature",sign(@{@"version":@"1.2.3",@"sha256":other,@"dmg":dmg,@"url":page})[@"signature"]]]) {
+        NSMutableDictionary *copy=[good mutableCopy];
+        copy[change[0]]=change[1];
+        [bad addObject:copy];
+    }
+    for (NSDictionary *item in bad) assert(!fp_release_signed(item));
+    // A validly signed message still needs the tag page of its own version.
+    for (NSString *wrong in @[[page stringByAppendingString:@"-fake"],[releases stringByAppendingString:@"/tag/v1.2.4"],
+                              [releases stringByAppendingString:@"/download/v1.2.3/evil.dmg"]]) {
+        NSString *text=[NSString stringWithFormat:@"figma-plus-update-v2\n1.2.3\n%@\n%@\n%@\n",hash,dmg,wrong];
+        NSMutableDictionary *item=[release mutableCopy];
+        item[@"url"]=wrong;
+        item[@"signature"]=signBytes([text dataUsingEncoding:NSUTF8StringEncoding]);
+        assert(!fp_release_signed(item));
+    }
+    NSString *nullDmg=[releases stringByAppendingString:@"/download/v(null)/figma-plus-(null)-universal.dmg"];
+    assert(!fp_valid_dmg(nullDmg,nil) && !fp_valid_dmg(dmg,@1) && !fp_valid_dmg(nil,@"1.2.3") && fp_valid_dmg(dmg,@"1.2.3"));
+}
+
 static BOOL marked(NSURL *app) {
     return getxattr(app.fileSystemRepresentation,"com.apple.quarantine",NULL,0,0,0)>=0;
 }
@@ -51,10 +127,21 @@ static BOOL marked(NSURL *app) {
 static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
     assert(permitted([NSURL URLWithString:@"https://release-assets.githubusercontent.com/a?sig=x"]));
     assert(permitted([NSURL URLWithString:@"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json"]));
+    NSString *feed=@"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json";
     for (NSString *bad in @[@"http://objects.githubusercontent.com/a",
           @"https://objects.githubusercontent.com.evil.test/a",
           @"https://github.com/other/repo/releases/download/v1/x",
-          @"https://evil@objects.githubusercontent.com/x", @"https://objects.githubusercontent.com:443/x"])
+          @"https://evil@objects.githubusercontent.com/x", @"https://objects.githubusercontent.com:443/x",
+          @"https://objects.githubusercontent.com/a#x",
+          @"https://github.com/younghyundev/figma-plus/releases/download/x/download/v1.2.3/latest.json",
+          @"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/../v1.2.3/latest.json",
+          @"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest%2Ejson",
+          @"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json/x",
+          @"https://GitHub.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json",
+          @"https://www.github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json",
+          [feed stringByAppendingString:@"?x"],[feed stringByAppendingString:@"?"],[feed stringByAppendingString:@"#x"],
+          [feed stringByReplacingOccurrencesOfString:@"https://" withString:@"https://a@"],
+          [feed stringByReplacingOccurrencesOfString:@"github.com" withString:@"github.com:443"]])
         assert(!permitted([NSURL URLWithString:bad]));
     cacheRoot=root;
     NSURL *dir=folder();
@@ -79,6 +166,15 @@ static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
         assert(d==NSURLSessionResponseCancel); calls++;
     };
     [blocked URLSession:session dataTask:task didReceiveResponse:redirect completionHandler:reject];
+    // The feed remembers the tag that latest/download/latest.json resolved to.
+    FPTransfer *feedTransfer=[FPTransfer new];
+    NSURLRequest *tagged=[NSURLRequest requestWithURL:[NSURL URLWithString:
+        @"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json"]];
+    NSURLRequest *asset=[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://release-assets.githubusercontent.com/a?sig=x"]];
+    for (NSURLRequest *next in @[tagged,asset,bad])
+        [feedTransfer URLSession:session task:task willPerformHTTPRedirection:redirect newRequest:next
+            completionHandler:^(NSURLRequest *r){ assert((r!=nil)==(next!=bad)); }];
+    assert([feedTransfer.tag isEqual:@"1.2.3"]);
     assert([blocked.problem isEqual:@"HTTP 302"]);
     FPTransfer *large=[FPTransfer new];
     large.limit=10;
@@ -96,7 +192,6 @@ static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
             finished=YES;
         });
         transfer.limit=imageLimit;
-        [transfer.stream open];
         [transfer URLSession:session dataTask:task didReceiveData:[NSData dataWithContentsOfURL:image]];
         NSMutableArray *names=[[fm contentsOfDirectoryAtPath:dir.path error:nil] mutableCopy];
         [names removeObjectsInArray:@[other.lastPathComponent,target.lastPathComponent]];
@@ -120,20 +215,50 @@ static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
         if (mode.intValue==2) assert([fm removeItemAtURL:target error:nil]);
         assert([fm fileExistsAtPath:target.path]==success);
     }
+    // A link swapped in for the temporary name never receives the download,
+    // is not published and is not removed: the cache file comes from the
+    // descriptor that was written and hashed.
+    assert([fm removeItemAtURL:target error:nil]);
+    NSData *before=[NSData dataWithContentsOfURL:other];
+    __block BOOL swapped=NO;
+    FPTransfer *transfer=imageTransfer(target,hash,^(NSURL *result){
+        assert([result.path isEqual:target.path]);
+        swapped=YES;
+    });
+    transfer.limit=imageLimit;
+    NSMutableArray *names=[[fm contentsOfDirectoryAtPath:dir.path error:nil] mutableCopy];
+    [names removeObjectsInArray:@[other.lastPathComponent,target.lastPathComponent]];
+    NSURL *temp=child(dir,names.firstObject);
+    assert(names.count==1 && [fm removeItemAtURL:temp error:nil]);
+    assert([fm createSymbolicLinkAtURL:temp withDestinationURL:other error:nil]);
+    [transfer URLSession:session dataTask:task didReceiveData:[NSData dataWithContentsOfURL:image]];
+    [transfer URLSession:session task:task didCompleteWithError:nil];
+    while (!swapped) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert([[NSData dataWithContentsOfURL:other] isEqual:before]);
+    assert([[fm attributesOfItemAtPath:target.path error:nil].fileType isEqual:NSFileTypeRegular]);
+    assert([[NSData dataWithContentsOfURL:target] isEqual:[NSData dataWithContentsOfURL:image]]);
+    assert([[fm attributesOfItemAtPath:temp.path error:nil].fileType isEqual:NSFileTypeSymbolicLink]);
+    assert([fm removeItemAtURL:temp error:nil] && [fm removeItemAtURL:target error:nil]);
+
     NSURL *link=child(dir,[@"figma-plus-part-" stringByAppendingString:NSUUID.UUID.UUIDString]);
     NSURL *sub=child(dir,[@"figma-plus-part-" stringByAppendingString:NSUUID.UUID.UUIDString]);
     assert([fm createSymbolicLinkAtURL:link withDestinationURL:other error:nil]);
     assert([fm createDirectoryAtURL:sub withIntermediateDirectories:NO attributes:nil error:nil]);
-    __block BOOL hit=NO;
     NSString *url=[base stringByAppendingString:@"/download/v1.10.0/figma-plus-1.10.0-universal.dmg"];
-    fp_fetch_image(@{@"version":@"1.10.0",@"dmg":url,@"sha256":hash},^(NSURL *result){
+    NSDictionary *unsigned_=@{@"version":@"1.10.0",@"dmg":url,@"sha256":hash,
+                              @"url":[base stringByAppendingString:@"/tag/v1.10.0"]};
+    __block int hits=0;
+    // Without a valid signature nothing is requested or reused.
+    assert([fm copyItemAtURL:image toURL:target error:nil]);
+    fp_fetch_image(unsigned_,^(NSURL *result){ assert(!result); hits++; });
+    fp_fetch_image(sign(unsigned_),^(NSURL *result){
         assert(NSThread.isMainThread && [result.path isEqual:target.path]);
-        hit=YES;
+        hits++;
     });
     NSDate *end=[NSDate dateWithTimeIntervalSinceNow:3];
-    while (!hit && end.timeIntervalSinceNow>0)
+    while (hits<2 && end.timeIntervalSinceNow>0)
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
-    assert(hit && [fm fileExistsAtPath:link.path] && [fm fileExistsAtPath:sub.path]);
+    assert(hits==2 && [fm fileExistsAtPath:link.path] && [fm fileExistsAtPath:sub.path]);
     FPTransfer *limited=[FPTransfer new];
     limited.limit=1;
     [limited URLSession:session dataTask:task didReceiveData:[@"xx" dataUsingEncoding:NSUTF8StringEncoding]];
@@ -141,8 +266,16 @@ static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
     assert(limited.problem && !limited.count);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     @autoreleasepool {
+        fixtureDefaults=[NSMutableDictionary dictionary];
+        if (argc==4 && !strcmp(argv[1],"verify")) {
+            NSData *data=[NSData dataWithContentsOfFile:@(argv[2])];
+            id json=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+            NSData *key=bytes(@(argv[3]));
+            return json && key && fp_release_signed_by(json,@[key]) ? 0 : 1;
+        }
+        testSignature();
         NSString *version=@"1.2.3", *identifier=@"test.invalid.fixture";
         assert(matches(@"figma-plus-1.2.3-universal.dmg",version));
         assert(matches(@"figma-plus-1.2.3-universal (12).dmg",version));
@@ -182,12 +315,20 @@ int main(void) {
         assert([info(app)[@"CFBundleShortVersionString"] isEqual:version]);
         assert([info(bin)[@"CFBundleShortVersionString"] isEqual:@"1"]);
         NSURL *image=child(root,@"fixture.dmg");
-        assert(run(@"/usr/bin/hdiutil",@[@"create",@"-format",@"UDZO",@"-srcfolder",folder,image.path]));
+        // Hosted runners sometimes report a busy resource on the first try.
+        BOOL created=NO;
+        for (int i=0;i<3 && !created;i++) created=run(@"/usr/bin/hdiutil",@[@"create",@"-format",@"UDZO",@"-srcfolder",folder,image.path]);
+        assert(created);
         NSString *hash=digest(image,nil);
         assert(fp_valid_hash(hash) && !fp_valid_hash(hash.uppercaseString));
         testDownload(root,image,hash);
-        NSDictionary *release=@{@"version":version,@"sha256":hash};
-        NSDictionary *bad=@{@"version":version,@"sha256":hash.uppercaseString};
+        NSString *dmg=[releases stringByAppendingString:@"/download/v1.2.3/figma-plus-1.2.3-universal.dmg"];
+        NSString *page=[releases stringByAppendingString:@"/tag/v1.2.3"];
+        NSDictionary *release=sign(@{@"version":version,@"sha256":hash,@"dmg":dmg,@"url":page});
+        NSString *zeros=[@"" stringByPaddingToLength:64 withString:@"0" startingAtIndex:0];
+        NSDictionary *bad=sign(@{@"version":version,@"sha256":zeros,@"dmg":dmg,@"url":page});
+        NSMutableDictionary *unsigned_=[release mutableCopy];
+        [unsigned_ removeObjectForKey:@"signature"];
         NSURL *downloads=child(root,@"downloads");
         assert([fm createDirectoryAtURL:downloads withIntermediateDirectories:NO attributes:nil error:nil]);
         NSURL *blocked=child(child(root,@"AppTranslocation"),@"blocked.app");
@@ -209,7 +350,13 @@ int main(void) {
         assert(!timer.valid && !watcher);
 
         FPPreparation *job=fixture(root,stage);
-        assert(prepare(image,bad,identifier,job) && ![fm fileExistsAtPath:stage.path]);
+        assert([prepare(image,unsigned_,identifier,job) isEqual:signatureError()] && ![fm fileExistsAtPath:stage.path]);
+        assert(cleanup(job));
+        __block NSString *refused=nil;
+        fp_prepare_install(image,unsigned_,^(NSString *message){ refused=message; });
+        assert([refused isEqual:signatureError()] && !preparing);
+        job=fixture(root,stage);
+        assert([prepare(image,bad,identifier,job) isEqual:text(@"The DMG checksum doesn’t match.",@"DMG 체크섬이 일치하지 않습니다.")] && ![fm fileExistsAtPath:stage.path]);
         assert(cleanup(job));
         job=fixture(root,stage);
         assert(prepare(image,release,@"wrong",job) && ![fm fileExistsAtPath:stage.path]);
@@ -267,7 +414,7 @@ int main(void) {
             });
         });
         dispatch_semaphore_wait(mounted,DISPATCH_TIME_FOREVER);
-        fp_finish_install(YES);
+        fp_exit_install(1);
         assert(!dispatch_group_wait(job.worker,DISPATCH_TIME_NOW) && stopped);
         assert(job.cancelled && ![fm fileExistsAtPath:job.work.path] && ![fm fileExistsAtPath:dir.path]);
         assert([fm fileExistsAtPath:image.path] && [fm fileExistsAtPath:app.path]);
