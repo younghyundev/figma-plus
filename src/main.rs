@@ -517,12 +517,17 @@ fn main() {
                 desktop::install_service();
                 }
                 tauri::RunEvent::Opened { urls } => incoming.extend(urls),
-                tauri::RunEvent::ExitRequested { api, .. } => {
+                // Closing the last window exits without a check. RunEvent::Exit
+                // then installs an approved update or cleans up a preparation.
+                tauri::RunEvent::ExitRequested { api, code, .. } => {
                     if !unsaved::approved() && !app.windows().is_empty() {
                         api.prevent_exit();
-                        unsaved::quit(app,false);
+                        unsaved::request_exit(app,code);
+                    } else {
+                        unsaved::exit_requested(code);
                     }
                 },
+                tauri::RunEvent::Exit => return unsaved::exited(),
                 _ => return,
             }
             if ready {

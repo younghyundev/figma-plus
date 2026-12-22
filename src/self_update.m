@@ -11,9 +11,9 @@ NSString *fp_update_text(NSString *en, NSString *ko) {
     return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
 }
 
-BOOL fp_valid_hash(id hash) {
-    return [hash isKindOfClass:NSString.class] && [hash length]==64 &&
-        [hash rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet].location==NSNotFound;
+static NSString *signatureError(void) {
+    return text(@"The update signature isn’t valid. Download and install the DMG from the release page.",
+                @"업데이트 서명이 올바르지 않습니다. 릴리즈 페이지에서 DMG를 받아 설치하세요.");
 }
 
 static BOOL matches(NSString *name, NSString *version) {
@@ -98,6 +98,14 @@ static BOOL run(NSString *path, NSArray *args) {
 }
 @end
 
+static NSString *hexDigest(CC_SHA256_CTX *ctx) {
+    uint8_t bytes[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(bytes,ctx);
+    NSMutableString *hash=[NSMutableString string];
+    for (int i=0;i<CC_SHA256_DIGEST_LENGTH;i++) [hash appendFormat:@"%02x",bytes[i]];
+    return hash;
+}
+
 static NSString *digest(NSURL *file, FPPreparation *job) {
     NSInputStream *stream=[NSInputStream inputStreamWithURL:file];
     [stream open];
@@ -108,13 +116,25 @@ static NSString *digest(NSURL *file, FPPreparation *job) {
     while (!job.cancelled && (n=[stream read:bytes maxLength:sizeof bytes])>0) CC_SHA256_Update(&ctx,bytes,(CC_LONG)n);
     [stream close];
     if (job.cancelled || n<0) return nil;
-    CC_SHA256_Final(bytes,&ctx);
-    NSMutableString *hash=[NSMutableString string];
-    for (int i=0;i<CC_SHA256_DIGEST_LENGTH;i++) [hash appendFormat:@"%02x",bytes[i]];
-    return hash;
+    return hexDigest(&ctx);
 }
 
 NSString *fp_image_digest(NSURL *file) { return digest(file,nil); }
+
+// Hash the open file itself, not whatever its name points to now.
+NSString *fp_descriptor_digest(int fd) {
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    uint8_t bytes[65536];
+    off_t offset=0;
+    ssize_t n;
+    while ((n=pread(fd,bytes,sizeof bytes,offset))>0 || (n<0 && errno==EINTR)) {
+        if (n<0) continue;
+        CC_SHA256_Update(&ctx,bytes,(CC_LONG)n);
+        offset+=n;
+    }
+    return n<0 ? nil : hexDigest(&ctx);
+}
 
 // A writable disk image can also be mounted outside /Volumes.
 static BOOL onImage(NSURL *app) {
@@ -180,6 +200,8 @@ extern int fp_quit_in_progress(void);
 
 static FPPreparation *preparing;
 static NSURL *pending, *destination;
+// Set when replacing the app failed at exit; shown at the next launch.
+static NSString *const installFailureKey=@"FPUpdateInstallFailure";
 
 
 // Only the worker touches the mount and snapshot while preparation is active.
@@ -197,6 +219,8 @@ static NSString *prepare(NSURL *image, NSDictionary *release, NSString *identifi
     NSURL *mount=[job.work URLByAppendingPathComponent:@"mount"];
     NSError *error=nil;
     if (job.cancelled) return nil;
+    // The signature binds the version, checksum and download URL.
+    if (!fp_release_signed(release)) return signatureError();
     if (![[fm attributesOfItemAtPath:image.path error:nil].fileType isEqual:NSFileTypeRegular])
         return text(@"Choose a DMG file.",@"DMG 파일을 선택하세요.");
     if (![fm copyItemAtURL:image toURL:snapshot error:&error]) return error.localizedDescription;
@@ -229,14 +253,15 @@ static void completePreparation(FPPreparation *job, NSURL *app, NSString *proble
     if (problem) { failure(problem); return; }
     pending=job.stage;
     destination=app;
-    if (!NSApp) { fp_finish_install(0); return; }
+    if (!NSApp) { fp_cancel_install(); return; }
     // terminate: runs a nested loop for NSTerminateLater. Leave the main
     // dispatch queue first so the delegate's queued reply can run there.
     [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(__unused NSTimer *timer){
         if (pending!=job.stage || fp_quit_in_progress()) return;
         [NSApp terminate:nil];
-        // Approval exits via WillTerminate. A return without a reply is a veto.
-        if (pending==job.stage) fp_finish_install(0);
+        // An approved quit never returns: fp_commit_exit replaces the app on
+        // the way out. A return means the quit was refused.
+        if (pending==job.stage) fp_cancel_install();
     }];
 }
 
@@ -252,6 +277,7 @@ void fp_prepare_install(NSURL *image, NSDictionary *release, void (^failure)(NSS
         failure(fp_install_progress());
         return;
     }
+    if (!fp_release_signed(release)) { failure(signatureError()); return; }
     NSURL *app=NSBundle.mainBundle.bundleURL;
     NSString *identifier=NSBundle.mainBundle.bundleIdentifier;
     NSString *reason=locationError(app);
@@ -296,44 +322,71 @@ static BOOL replaceApp(NSURL *app, NSURL *stage, Trash trash, NSError **error) {
     return NO;
 }
 
-void fp_finish_install(int allow) {
-
+// Stops a preparation. At exit, wait briefly for the worker so the DMG is
+// detached, or leave a helper that cleans up after the process is gone.
+static void stopPreparation(BOOL exiting) {
     FPPreparation *job=preparing;
-    if (job) {
-        job.cancelled=YES;
-        if (allow) {
-            // The main-queue completion may never run after quit is approved.
-            if (!dispatch_group_wait(job.worker,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC))) {
-                [fm removeItemAtURL:job.stage.URLByDeletingLastPathComponent error:nil];
-            } else {
-                // Never race a slow copy. Finish best-effort cleanup after process exit.
-                NSTask *helper=[NSTask new];
-                helper.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];
-                helper.arguments=@[@"-c",(@"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; "
-                    "if [ -d \"$2/mount\" ]; then /bin/rmdir \"$2/mount\" || /usr/bin/hdiutil detach -force \"$2/mount\"; fi; "
-                    "/bin/rm -rf \"$3\"; /bin/rm -f \"$2/update.dmg\"; if [ -d \"$2/mount\" ]; then /bin/rmdir \"$2/mount\"; fi; /bin/rmdir \"$2\""),
-                    @"cleanup",@(getpid()).stringValue,job.work.path,job.stage.URLByDeletingLastPathComponent.path];
-                [helper launchAndReturnError:nil];
-            }
-        }
+    if (!job) return;
+    job.cancelled=YES;
+    if (!exiting) return;
+    // The main-queue completion never runs once the process exits.
+    if (!dispatch_group_wait(job.worker,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC))) {
+        [fm removeItemAtURL:job.stage.URLByDeletingLastPathComponent error:nil];
+        return;
     }
+    // Never race a slow copy. Finish best-effort cleanup after process exit.
+    NSTask *helper=[NSTask new];
+    helper.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];
+    helper.arguments=@[@"-c",(@"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; "
+        "if [ -d \"$2/mount\" ]; then /bin/rmdir \"$2/mount\" || /usr/bin/hdiutil detach -force \"$2/mount\"; fi; "
+        "/bin/rm -rf \"$3\"; /bin/rm -f \"$2/update.dmg\"; if [ -d \"$2/mount\" ]; then /bin/rmdir \"$2/mount\"; fi; /bin/rmdir \"$2\""),
+        @"cleanup",@(getpid()).stringValue,job.work.path,job.stage.URLByDeletingLastPathComponent.path];
+    [helper launchAndReturnError:nil];
+}
+
+// Discards a preparation or staged app while the app keeps running.
+void fp_cancel_install(void) {
+    stopPreparation(NO);
+    if (!pending) return;
+    NSURL *stage=pending;
+    pending=destination=nil;
+    [fm removeItemAtURL:stage.URLByDeletingLastPathComponent error:nil];
+}
+
+// Only for fp_commit_exit, when the process is really ending. Always cleans
+// up a preparation; replaces the app with a staged update only if replace.
+void fp_exit_install(int replace) {
+    stopPreparation(YES);
     if (!pending) return;
     NSURL *stage=pending, *app=destination;
     pending=destination=nil;
-    if (allow) {
+    if (replace) {
+        // The process is exiting: never show UI here. Restart only a replaced
+        // app, and tell the user about a failure at the next launch.
         NSError *error=nil;
-        NSTask *helper=[NSTask new];
-        helper.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];
-        helper.arguments=@[@"-c",@"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$2\"",
-                           @"restart",@(getpid()).stringValue,app.path];
-        if (![helper launchAndReturnError:&error] ||
-            !replaceApp(app,stage,^BOOL(NSURL *url, NSURL **old, NSError **err){
+        if (replaceApp(app,stage,^BOOL(NSURL *url, NSURL **old, NSError **err){
                 return [fm trashItemAtURL:url resultingItemURL:old error:err];
             },&error)) {
-            [[NSAlert alertWithError:error] runModal];
+            NSTask *helper=[NSTask new];
+            helper.executableURL=[NSURL fileURLWithPath:@"/bin/sh"];
+            helper.arguments=@[@"-c",@"while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$2\"",
+                               @"restart",@(getpid()).stringValue,app.path];
+            if (![helper launchAndReturnError:&error]) NSLog(@"figma-plus: updated, but could not restart: %@",error);
+        } else {
+            NSString *reason=error.localizedDescription ?: text(@"Unknown error.",@"알 수 없는 오류입니다.");
+            NSLog(@"figma-plus: could not install the update: %@",reason);
+            [FP_UPDATE_DEFAULTS setObject:reason forKey:installFailureKey];
+            if ([FP_UPDATE_DEFAULTS respondsToSelector:@selector(synchronize)]) [(id)FP_UPDATE_DEFAULTS synchronize];
         }
     }
     [fm removeItemAtURL:stage.URLByDeletingLastPathComponent error:nil];
+}
+
+NSString *fp_take_install_failure(void) {
+    id reason=[FP_UPDATE_DEFAULTS objectForKey:installFailureKey];
+    if (!reason) return nil;
+    [FP_UPDATE_DEFAULTS removeObjectForKey:installFailureKey];
+    return [reason isKindOfClass:NSString.class] ? reason : text(@"Unknown error.",@"알 수 없는 오류입니다.");
 }
 
 static BOOL candidate(NSURL *url, NSURL *app, NSString *identifier) {

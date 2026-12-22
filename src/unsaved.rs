@@ -13,8 +13,7 @@ use std::{
 extern "C" {
     fn fp_unsaved_warning(kind: i32) -> i32;
     fn fp_install_quit() -> i32;
-    fn fp_finish_exit(allow: i32);
-    fn fp_reply_quit(allow: i32);
+    fn fp_commit_exit(replace: i32);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,9 +32,9 @@ thread_local! {
     static SERIAL:Cell<u64>=const {Cell::new(0)};
     static RUNNING:Cell<bool>=const {Cell::new(false)};
     static BATCHES:RefCell<VecDeque<Box<dyn FnOnce()>>>=RefCell::default();
-    static QUITTING: Cell<bool> = const { Cell::new(false) };
-    static NATIVE_REPLY: Cell<bool> = const { Cell::new(false) };
-    static APPROVED: Cell<bool> = const { Cell::new(false) };
+    static ABNORMAL_EXIT: Cell<bool> = const { Cell::new(false) };
+    // A nonzero app.exit code held while the unsaved check runs.
+    static REQUESTED_CODE: Cell<i32> = const { Cell::new(0) };
 }
 
 #[path = "guard.rs"]
@@ -44,6 +43,10 @@ pub use guard::{closed, navigate, original, probe};
 
 #[path = "unsaved_smoke.rs"]
 pub mod smoke;
+
+#[path = "quit_state.rs"]
+mod quit_state;
+pub use quit_state::approved;
 
 fn warn(window: bool) -> bool {
     if let Some(answer) = smoke::answer(window) {
@@ -218,62 +221,67 @@ pub fn install() {
     }
 }
 
+// Queued by applicationShouldTerminate: after fp_request_quit recorded the
+// outstanding reply.
 #[no_mangle]
 extern "C" fn fp_begin_quit() {
     if let Some(app) = desktop::APP.get() {
         quit(app, true)
-    } else {
-        unsafe { fp_reply_quit(0) }
+    } else if quit_state::begin(true) {
+        quit_state::decide(false, &mut quit_state::Native);
     }
 }
 
-pub fn approved() -> bool {
-    APPROVED.get()
+/// Called for an exit that goes ahead. app.exit with a nonzero code is an
+/// abnormal exit and never installs a staged update.
+pub fn exit_requested(code: Option<i32>) {
+    ABNORMAL_EXIT.set(code.is_some_and(|code| code != 0));
 }
 
-#[no_mangle]
-extern "C" fn fp_quit_approved() -> i32 {
-    approved().into()
-}
-
-#[no_mangle]
-extern "C" fn fp_quit_in_progress() -> i32 {
-    QUITTING.get().into()
-}
-
-// AppKit has one outstanding termination reply. A second request joins
-// the same decision, including when Tauri started the first check.
-fn begin_quit(native: bool) -> bool {
-    if native {
-        NATIVE_REPLY.set(true);
+/// app.exit while windows are open: check unsaved changes first, then exit
+/// with the same code, so a nonzero code still skips the update.
+pub fn request_exit(app: &AppHandle, code: Option<i32>) {
+    if let Some(code) = code.filter(|&code| code != 0) {
+        REQUESTED_CODE.set(code);
     }
-    !QUITTING.replace(true)
+    quit(app, false)
 }
 
-fn decide_quit(allow: bool, finish_install: impl FnOnce(i32)) -> bool {
-    let reply = NATIVE_REPLY.replace(false);
-    APPROVED.set(allow);
-    if !allow {
-        QUITTING.set(false);
+fn approved_exit_code() -> i32 {
+    let code = REQUESTED_CODE.replace(0);
+    if code != 0 {
+        ABNORMAL_EXIT.set(true);
     }
-    // Native exits finish through WillTerminate or fp_reply_quit.
-    if !reply {
-        finish_install(allow.into());
-    }
-    reply
+    code
 }
 
-fn recover_quit(owns_batch: bool, cancel_install: impl FnOnce(i32)) {
-    if APPROVED.get() {
-        decide_quit(false, cancel_install);
+/// Tauri's Exit event: the loop has ended and Tao calls process::exit next.
+pub fn exited() {
+    unsafe { fp_commit_exit((!ABNORMAL_EXIT.get()).into()) }
+}
+
+fn restore_parked(active: Vec<Tab>) {
+    for tab in active
+        .into_iter()
+        .filter(|tab| tab.sleeping() && tab.selected())
+    {
+        let _ = strip::restore(&tab);
+    }
+}
+
+fn recover_quit(owns_batch: bool, fx: &mut impl quit_state::Effects) -> bool {
+    let recovered = quit_state::recover(fx);
+    if recovered {
+        ABNORMAL_EXIT.set(false);
         if owns_batch {
             finished();
         }
     }
+    recovered
 }
 
 pub fn quit(app: &AppHandle, native: bool) {
-    if !begin_quit(native) {
+    if !quit_state::begin(native) {
         return;
     }
     let end = Instant::now() + BUDGET;
@@ -322,32 +330,31 @@ fn start_quit(app: &AppHandle, end: Instant, owns_batch: bool) {
         windows.into_iter(),
         Box::new(move |allow| {
             DEADLINE.set(None);
-            let reply = decide_quit(allow, |value| unsafe { fp_finish_exit(value) });
+            let exit = quit_state::decide(allow, &mut quit_state::Native);
             if !allow {
-                for tab in active
-                    .into_iter()
-                    .filter(|tab| tab.sleeping() && tab.selected())
-                {
-                    let _ = strip::restore(&tab);
+                REQUESTED_CODE.set(0);
+                restore_parked(active);
+                if owns_batch {
+                    finished();
                 }
+                return;
             }
-            if reply {
-                unsafe { fp_reply_quit(allow.into()) }
-            } else if allow {
-                app.exit(0)
+            let code = approved_exit_code();
+            if exit {
+                app.exit(code)
             }
-            if allow {
-                // An accepted exit normally ends the event loop. If it survives,
-                // release the batch and discard the staged update.
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(2));
-                    let _ = app.run_on_main_thread(move || {
-                        recover_quit(owns_batch, |value| unsafe { fp_finish_exit(value) });
-                    });
+            // An accepted exit normally ends the process, and only then is a
+            // staged update installed. If the loop survives, release the
+            // batch, discard the staged update and wake the tabs the check
+            // parked, as a refusal would.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let _ = app.run_on_main_thread(move || {
+                    if recover_quit(owns_batch, &mut quit_state::Native) {
+                        restore_parked(active);
+                    }
                 });
-            } else if owns_batch {
-                finished();
-            }
+            });
         }),
     );
 }
@@ -520,39 +527,40 @@ impl Closing {
 }
 
 #[test]
-fn install_follows_quit_decision() {
-    for allow in [false, true] {
-        for native in [false, true] {
-            assert!(begin_quit(false));
-            if native {
-                assert!(!begin_quit(true));
-            }
-            let mut calls = 0;
-            let reply = decide_quit(allow, |value| {
-                calls += 1;
-                assert_eq!(value, i32::from(allow));
-            });
-            assert_eq!(reply, native);
-            assert_eq!(calls, usize::from(!native));
-            assert_eq!(approved(), allow);
-            recover_quit(false, |_| {});
-            assert_eq!(fp_quit_in_progress(), 0);
-        }
-    }
+fn recovery_releases_batch_and_stage() {
+    let mut fx = quit_state::Recorder::default();
+    assert!(quit_state::begin(false));
+    assert!(quit_state::decide(true, &mut fx));
+    RUNNING.set(true);
+    assert!(recover_quit(true, &mut fx));
+    assert_eq!(fx.cancels, 1);
+    assert!(!RUNNING.get() && !approved());
+    RUNNING.set(true);
+    assert!(!recover_quit(true, &mut fx));
+    assert!(RUNNING.get() && fx.cancels == 1);
+    RUNNING.set(false);
 }
 
 #[test]
-fn refused_exit_releases_batch_and_stage() {
-    assert!(begin_quit(true));
-    RUNNING.set(true);
-    assert!(decide_quit(true, |_| panic!()));
-    assert!(approved());
-    let mut cancelled = false;
-    recover_quit(true, |value| cancelled = value == 0);
-    assert!(cancelled && !RUNNING.get() && !approved());
-    assert!(begin_quit(false));
-    let mut cancellation = None;
-    assert!(!decide_quit(false, |value| cancellation = Some(value)));
-    assert_eq!(cancellation, Some(0));
-    assert_eq!(fp_quit_in_progress(), 0);
+fn nonzero_exit_code_skips_install() {
+    exit_requested(None);
+    exit_requested(Some(0));
+    assert!(!ABNORMAL_EXIT.get());
+    exit_requested(Some(1));
+    assert!(ABNORMAL_EXIT.get());
+    exit_requested(None);
+    assert!(!ABNORMAL_EXIT.get());
+    // A nonzero code survives the unsaved check that windows require.
+    REQUESTED_CODE.set(3);
+    assert_eq!(approved_exit_code(), 3);
+    assert!(ABNORMAL_EXIT.get() && REQUESTED_CODE.get() == 0);
+    exit_requested(Some(3));
+    assert!(ABNORMAL_EXIT.get());
+    // A surviving exit starts over as a normal one.
+    let mut fx = quit_state::Recorder::default();
+    assert!(quit_state::begin(false));
+    quit_state::decide(true, &mut fx);
+    assert!(recover_quit(false, &mut fx) && !ABNORMAL_EXIT.get());
+    assert_eq!(approved_exit_code(), 0);
+    assert!(!ABNORMAL_EXIT.get());
 }
