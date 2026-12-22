@@ -14,7 +14,7 @@ This is an unofficial app and is not affiliated with Figma. Figma is a trademark
 - **Memory and sleep:** See WebContent memory by tab, review its history and put documents to sleep after syncing. Set a memory limit for inactive Files tabs and receive configurable RAM warnings.
 - **Exports:** Save Figma downloads in their original format or convert PNG, JPEG and ZIP exports to WebP. Drag files from Finder onto the canvas.
 - **Notifications:** Optionally receive experimental Figma notifications in macOS.
-- **Updates:** Check for releases and install a downloaded DMG from the app.
+- **Updates:** Check for releases, download and verify updates in the background, then install them after you confirm.
 
 ## Install
 
@@ -66,7 +66,9 @@ ZIP conversion preserves paths and entry order, renames collisions and leaves ot
 
 Enable **figma-plus → Receive Figma Notifications (Experimental)** and allow macOS notifications. It is off by default. The adjacent menu item shows connection status; unread notifications add a Dock dot and clicking one opens its link. The connection uses your Figma session and pauses while the official app is running or only private windows are open. Figma may change its private notification channel.
 
-Choose **figma-plus → Check for Updates…** for a manual check. The app also checks at launch and every three hours without showing automatic alerts. On version 0.16.0 or later, click **Update** in the tab bar to open the release page, download the DMG and let the app find it in Downloads. If needed, use **Choose DMG…**. The app watches Downloads for 30 minutes and may request access. It checks the SHA-256 against the update feed, the bundle ID and version before **Install and Restart**. Canceling quit cancels installation. The old app moves to Trash; the DMG remains. If the feed has no valid checksum, install manually. Versions 0.15.0 and earlier need one manual installation.
+The app checks for updates at launch and every three hours without opening a window. If a new version has a valid download URL and checksum, it downloads the DMG in the background and verifies its SHA-256. When it is ready, **Update** appears in the tab bar. Click it to choose **Install and Restart**. The cache keeps the latest verified DMG and removes versions at or below the installed version.
+
+Choose **figma-plus → Check for Updates…** to fetch the feed again. If the update is ready, the app asks to install it; if downloading takes more than 0.5 seconds, it shows progress. If downloading or verification fails, open the release page and download the DMG. The app watches Downloads for 30 minutes and may request access; you can also use **Choose DMG…**. Before installation, the app checks the SHA-256, bundle ID and version. Canceling quit cancels installation. The old app moves to Trash; the DMG remains. If the feed has no valid checksum, install manually. Versions 0.24.0 and earlier must install the next version once using the old Gist feed and release page before the new method applies. Versions 0.15.0 and earlier need one manual installation.
 
 **View → Interface Scale** changes web content from 25% to 500% across all windows, including private windows. Use ⇧⌘⌥=, ⇧⌘⌥− or ⇧⌘⌥0 to enlarge, shrink or reset. The native tab bar stays the same size. If needed, use **Help → Troubleshooting → Reload All Tabs** after syncing. This clears WebKit HTTP caches and reloads live tabs, but preserves cookies and local storage. Unsynced edits may be lost; sleeping and pending restore tabs stay unloaded.
 
@@ -76,7 +78,7 @@ WKWebView retains its own login session; the app does not import the official ap
 
 Session data lives in `~/Library/Application Support/dev.younghyun.canvaspreview/`. `tabs.txt` stores sanitized document URLs with file IDs, window geometry, tab colors and groups; `closed.txt` stores the last 12 closed items. `worksets.json` stores set names and file IDs. Treat file IDs as private. Private tabs are excluded. Export preferences and the memory limit are also stored locally. Tab previews and memory history stay in memory only and disappear when the app quits. Notification history is not saved by the app, though macOS may retain delivered notifications.
 
-Each update check sends an anonymous GET to a [public Gist](https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json), without cookies, account details, device ID or installed version. Version comparison happens locally. No diagnostics are sent to a server.
+Each update check sends an anonymous GET to the [release feed](https://github.com/younghyundev/figma-plus/releases/latest/download/latest.json), without cookies, account details, device ID or installed version. DMG downloads also send no cookies or account details and are cached in `~/Library/Caches/dev.younghyun.canvaspreview/Updates/`. Version comparison happens locally. No diagnostics are sent to a server.
 
 ## Development
 
@@ -93,7 +95,9 @@ The optional argument is a Figma HTTPS link. `package.sh` builds for macOS 12 or
 
 Run `cargo run --release --locked -- --probe` for a heuristic compatibility check after page load. It reports WebAssembly, WebGL 2, WebGPU, login, canvas and editor URL indicators, not rendering correctness. Verify interactions manually with a disposable design. External SSO can fail, and authenticated editing, GPU performance and local fonts require separate testing. The private WKWebView memory selector may stop working across macOS versions and is unsuitable for App Store distribution.
 
-Run `sh release.sh` to build a Universal DMG and checksum in `target/dist/<tag>/`. The script installs the other Rust target if needed and runs smoke tests where the host can execute each architecture; Intel tests on Apple Silicon need Rosetta. Use `--commit <rev>`, `--skip-smoke` or `--notes <file>` as needed. `--publish` requires nonempty notes, a commit on current `origin/main`, and no existing remote tag or release. It publishes through `gh`, then updates and verifies the public Gist; Gist access and Python 3 are required. If the feed update fails, the release remains published and retry commands are printed. Without `--publish`, the script prints publishing commands.
+Run `sh release.sh` to build a Universal DMG and checksum in `target/dist/<tag>/`. The script installs the other Rust target if needed and runs smoke tests where the host can execute each architecture; Intel tests on Apple Silicon need Rosetta. Add `release-notes/<version>.md` to a version bump PR and run the smoke test locally before merging. After merging to main, GitHub Actions (`.github/workflows/release.yml`) builds and publishes a Universal DMG only if neither the `v<version>` tag nor the release exists. It publishes the DMG, `SHA256SUMS.txt` and `latest.json`. Hosted runners skip smoke tests. PRs changing `release.sh`, `package.sh`, the workflow or `Cargo.toml`, and manual workflow runs build a DMG without publishing.
+
+Use `--commit <rev>`, `--skip-smoke`, `--notes <file>`, `--publish [--skip-existing]` or `--legacy-feed` as needed. Publishing requires nonempty notes, a commit on current `origin/main`, and no existing remote tag or release. `--skip-existing` skips an existing tag or release. `--legacy-feed` updates the public Gist with the old repository URL for versions 0.24.0 and earlier; it requires Gist access and Python 3. If the Gist update fails, the release remains published and retry commands are printed. Without `--publish`, the script prints publishing commands.
 
 CI checks formatting, clippy, tests, packaging and extension script syntax. Markdown-only pull requests are skipped; CI does not run the window- and network-dependent smoke test. Run checks locally:
 
