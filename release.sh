@@ -199,6 +199,7 @@ fi
 
 # Use the same commands for publishing and the copyable dry-run instructions.
 gist=dccabcf435a9e483e03e26d148132b39
+# Versions through 0.24.0 only accept the old repository URL in latest.json.
 url="https://github.com/younghyundev/figma-webview/releases/tag/$tag"
 update_feed=$(cat <<'SCRIPT'
 set -eu

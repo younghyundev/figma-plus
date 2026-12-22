@@ -1,6 +1,6 @@
 # figma-plus
 
-Unofficial macOS prototype for checking the Figma web editor in Tauri 2 and WKWebView. The system supplies WebKit. The local build has a customized icon. It ships without Electron, account data or editor code.
+Unofficial macOS prototype for checking the Figma web editor in Tauri 2 and WKWebView. The system supplies WebKit. The app uses the [figma-plus icon](assets/icon.png). It ships without Electron, account data or editor code.
 
 ## Run locally
 

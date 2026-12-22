@@ -53,8 +53,14 @@ fn version(value: &str) -> Option<[u64; 3]> {
 }
 
 fn release_url(value: &str) -> bool {
-    const PREFIX: &str = "https://github.com/younghyundev/figma-webview/releases/";
-    value.starts_with(PREFIX) && Url::parse(value).is_ok_and(|u| u.as_str().starts_with(PREFIX))
+    [
+        "https://github.com/younghyundev/figma-plus/releases/",
+        "https://github.com/younghyundev/figma-webview/releases/",
+    ]
+    .into_iter()
+    .any(|prefix| {
+        value.starts_with(prefix) && Url::parse(value).is_ok_and(|u| u.as_str().starts_with(prefix))
+    })
 }
 
 // Foundation supplies non-null UTF-8 strings without embedded NULs.
@@ -298,23 +304,24 @@ mod tests {
 
     #[test]
     fn restrict_release_links() {
-        assert!(release_url(
-            "https://github.com/younghyundev/figma-webview/releases/tag/v1"
-        ));
-        for link in [
-            "http://github.com/younghyundev/figma-webview/releases/",
-            "https://github.com@evil.test/younghyundev/figma-webview/releases/",
-            "https://github.com/younghyundev/figma-webview/releases/%2e%2e/issues",
-            "https://github.com/younghyundev/figma-webview/releases.evil/",
-        ] {
-            assert!(!release_url(link));
+        for repo in ["figma-webview", "figma-plus"] {
+            let path = format!("younghyundev/{repo}/releases");
+            assert!(release_url(&format!("https://github.com/{path}/tag/v1")));
+            for link in [
+                format!("http://github.com/{path}/"),
+                format!("https://github.com@evil.test/{path}/"),
+                format!("https://github.com/{path}/%2e%2e/issues"),
+                format!("https://github.com/{path}.evil/"),
+            ] {
+                assert!(!release_url(&link), "{link}");
+            }
         }
     }
 
     #[test]
     fn response_requires_valid_strings_and_newer_version() {
         let check = |s: &str| unsafe { fp_validate_json(s.as_ptr(), s.len()) };
-        let json = r#"{"version":"1.10.0","url":"https://github.com/younghyundev/figma-webview/releases/tag/v1.10.0"}"#;
+        let json = r#"{"version":"1.10.0","url":"https://github.com/younghyundev/figma-plus/releases/tag/v1.10.0"}"#;
         assert_eq!(check(json), 1);
         for hash in ["bad", &"a".repeat(64)] {
             let feed = json.replace('}', &format!(r#","sha256":"{hash}"}}"#));
