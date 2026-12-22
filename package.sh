@@ -5,6 +5,17 @@ cargo build --release --locked
 app="${CARGO_TARGET_DIR:-target}/release/figma-plus.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp WebP-LICENSE.txt "$app/Contents/Resources/"
+# What's New shows the notes of the running version only. Development
+# versions without notes ship none; a reused bundle drops older ones.
+version=$(awk '
+    /^\[/ { package_section = ($1 == "[package]") }
+    package_section && /^version[[:space:]]*=/ { split($0, fields, "\""); print fields[2]; exit }
+' Cargo.toml)
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+rm -f "$app/Contents/Resources/"release-notes-*.md
+if [ -f "release-notes/$version.md" ]; then
+    cp "release-notes/$version.md" "$app/Contents/Resources/release-notes-$version.md"
+fi
 cp "${CARGO_TARGET_DIR:-target}/release/figma-plus" "$app/Contents/MacOS/figma-plus"
 icons="${CARGO_TARGET_DIR:-target}/release/figma-plus.iconset"
 mkdir -p "$icons"

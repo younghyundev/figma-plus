@@ -123,6 +123,7 @@ pub fn refresh(app: &AppHandle) -> u64 {
         samples.push((w, pid, bytes));
     }
     crate::ram_warning::evaluate(app, &samples);
+    crate::pressure::observe(app, &samples);
     for (w, _, bytes) in samples {
         update_label(&w, bytes);
     }

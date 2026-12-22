@@ -22,12 +22,15 @@ mod notify;
 mod picker;
 mod policy;
 mod preload;
+mod pressure;
 mod preview;
 mod ram_warning;
+mod release_version;
 mod session;
 mod tabs;
 mod titled_link;
 mod unsaved;
+mod whats_new;
 mod worksets;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tauri::{AppHandle, Manager};
@@ -420,7 +423,10 @@ fn main() {
             }
             if !probe {
                 let dir = app.path().app_local_data_dir()?;
+                // Before this launch can save a session of its own.
+                whats_new::record_traces(&dir);
                 ram_warning::restore(&handle, &dir)?;
+                preview::restore(&handle)?;
                 worksets::init(&handle, &dir)?;
                 policy::history::restore(
                     &app.state::<policy::State>(),

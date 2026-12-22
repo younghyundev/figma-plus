@@ -21,6 +21,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=src/alerts.h");
     println!("cargo:rerun-if-changed=src/controls.m");
+    println!("cargo:rerun-if-changed=src/whats_new.m");
     println!("cargo:rerun-if-changed=src/update.m");
     println!("cargo:rerun-if-changed=src/update_download.h");
     println!("cargo:rerun-if-changed=src/update_download.m");
@@ -36,6 +37,7 @@ fn main() {
         .file("src/node_link.m")
         .file("src/titled_link.m")
         .file("src/controls.m")
+        .file("src/whats_new.m")
         .file("src/update.m")
         .file("src/update_download.m")
         .file("src/update_signature.m")

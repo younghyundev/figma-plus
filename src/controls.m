@@ -5,6 +5,8 @@ extern int fp_scale(int value, int delta);
 extern int fp_plan_reload(void);
 extern int fp_next_reload(void);
 extern void fp_install_updates(const char *, BOOL);
+extern void fp_install_whats_new(NSMenu *, const char *, BOOL);
+extern int fp_smoke_whats_new(void);
 
 
 static NSHashTable<WKWebView *> *views;
@@ -272,6 +274,8 @@ void fp_install_controls(const char *version) {
     NSMenuItem *reload=[trouble addItemWithTitle:text(@"Reload All Tabs",@"모든 탭 다시 불러오기")
         action:@selector(reloadAll:) keyEquivalent:@""];
     reload.target=FPControls.class;
+    // Appended after Troubleshooting, which keeps its place.
+    fp_install_whats_new(help,version,isolated);
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^NSEvent *(NSEvent *event){
         return scaleKeyDown(event);
     }];
@@ -296,6 +300,8 @@ int fp_smoke_controls(void *raw) {
     if (![alert.buttons[1].keyEquivalent isEqual:@"\r"]) return 5;
     int update=fp_smoke_updates();
     if (update) return update;
+    int notes=fp_smoke_whats_new();
+    if (notes) return notes;
 
     NSMenu *view=scaleMenu.supermenu;
     if (!view) return 30;

@@ -20,6 +20,16 @@ static NSMutableDictionary<NSString *,NSObject *> *pendingSnapshots;
 static NSMutableOrderedSet<NSString *> *captureOrder;
 static void refreshPreview(NSString *key);
 
+// Tabs > Tab Previews. Off means no hover panel, no captures and no stored
+// images, so a shared screen never shows another document.
+static NSString *const previewsOffKey=@"FPDisableTabPreviews";
+static BOOL previewsOff;
+
+// A preview replaces the tooltip only while it can appear.
+static BOOL previewSuppressesTip(BOOL hovering, BOOL selected) {
+    return hovering && !selected && !previewsOff;
+}
+
 static NSObject *beginSnapshot(NSString *key) {
     if (!pendingSnapshots) {
         pendingSnapshots=[NSMutableDictionary new];
@@ -79,6 +89,7 @@ static void completePreview(NSString *key,NSString *label,NSObject *token,NSURL 
 }
 
 void fp_capture_preview(const char *raw,const char *renderer,void *ptr,bool periodic) {
+    if (previewsOff) return;
     WKWebView *web=(__bridge WKWebView *)ptr;
     if (periodic && !periodicTarget(NSApp.active,web.window.visible,web.window.miniaturized,
                                     web.hiddenOrHasHiddenAncestor)) return;

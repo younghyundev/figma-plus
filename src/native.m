@@ -236,21 +236,67 @@ int fp_review(FPReviewRow *rows, NSUInteger count, int test) {
     return 1;
 }
 
-// The handler and Rust's periodic check both run on the main queue.
-int fp_memory_pressure(void) {
+// Episodes are counted per event, so one that starts and ends between two
+// periodic readings is still seen. Warning to critical is one episode.
+typedef struct { int pressured; unsigned long episodes; } FPPressure;
+static void recordPressure(FPPressure *state, unsigned long data) {
+    int now = (data & (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+    if (now && !state->pressured) state->episodes++;
+    state->pressured = now;
+}
+
+static FPPressure pressureState;
+static BOOL pressureUnknown;
+
+// The handler and Rust's periodic checks all run on the main queue.
+static void watchPressure(void) {
     static dispatch_source_t monitor;
-    static int pressure;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         monitor = dispatch_source_create(DISPATCH_SOURCE_TYPE_MEMORYPRESSURE, 0,
             DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN |
             DISPATCH_MEMORYPRESSURE_CRITICAL, dispatch_get_main_queue());
-        if (!monitor) { pressure = 1; return; }
+        if (!monitor) { pressureUnknown = YES; return; }
         dispatch_source_set_event_handler(monitor, ^{
-            pressure = (dispatch_source_get_data(monitor) &
-                (DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL)) != 0;
+            recordPressure(&pressureState, dispatch_source_get_data(monitor));
         });
         dispatch_resume(monitor);
     });
-    return pressure;
+}
+
+// Preload stays conservative when the monitor could not be created.
+int fp_memory_pressure(void) {
+    watchPressure();
+    return pressureUnknown ? 1 : pressureState.pressured;
+}
+
+// For the low memory notice: -1 when the monitor could not be created, so an
+// unknown state never notifies. Otherwise the current state, with the number
+// of episodes started since launch.
+int fp_pressure_episodes(unsigned long *episodes) {
+    watchPressure();
+    if (pressureUnknown) return -1;
+    *episodes = pressureState.episodes;
+    return pressureState.pressured;
+}
+
+int fp_test_pressure_episodes(void) {
+    FPPressure state = {0, 0};
+    unsigned long normal = DISPATCH_MEMORYPRESSURE_NORMAL, warn = DISPATCH_MEMORYPRESSURE_WARN,
+        critical = DISPATCH_MEMORYPRESSURE_CRITICAL;
+    recordPressure(&state, normal);
+    if (state.pressured || state.episodes) return 1;
+    recordPressure(&state, warn);
+    recordPressure(&state, critical);
+    recordPressure(&state, warn);
+    if (!state.pressured || state.episodes != 1) return 2;
+    // Released and back before the next reading: a second episode.
+    recordPressure(&state, normal);
+    recordPressure(&state, critical);
+    if (!state.pressured || state.episodes != 2) return 3;
+    // Started and ended between readings: counted, though no longer pressured.
+    recordPressure(&state, normal);
+    recordPressure(&state, warn);
+    recordPressure(&state, normal);
+    return !state.pressured && state.episodes == 3 ? 0 : 4;
 }

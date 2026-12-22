@@ -294,6 +294,16 @@ app="$CARGO_TARGET_DIR/release/figma-plus.app"
 bin="$app/Contents/MacOS/figma-plus"
 step="host packaging failed"
 (cd "$src" && sh package.sh)
+# The Universal app keeps the host bundle's resources, including What's New.
+# Commits whose package.sh predates What's New bundle no notes.
+if grep -q 'Resources/release-notes-' "$src/package.sh"; then
+    step="release-notes/$version.md is not in the app"
+    if [ -f "$src/release-notes/$version.md" ]; then
+        cmp -s "$src/release-notes/$version.md" "$app/Contents/Resources/release-notes-$version.md"
+    else
+        echo "Warning: release-notes/$version.md is missing at $commit; the app will have no What's New" >&2
+    fi
+fi
 step="unsupported Rust host"
 host=$(cd "$src" && rustc -vV)
 case "$host" in

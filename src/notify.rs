@@ -48,17 +48,34 @@ extern "C" fn fp_notify_script() -> *const c_char {
 }
 
 pub fn ram(id: &str, name: &str, bytes: u64) {
-    if APP.get().is_none() {
-        return;
-    }
     extern "C" {
         fn fp_ram_notify(id: *const c_char, name: *const c_char, gib: f64);
     }
+    tab_notice(fp_ram_notify, id, name, bytes);
+}
+
+// Memory pressure uses the RAM warning's Sleep action and click handling.
+pub fn pressure(id: &str, name: &str, bytes: u64) {
+    extern "C" {
+        fn fp_pressure_notify(id: *const c_char, name: *const c_char, gib: f64);
+    }
+    tab_notice(fp_pressure_notify, id, name, bytes);
+}
+
+fn tab_notice(
+    bridge: unsafe extern "C" fn(*const c_char, *const c_char, f64),
+    id: &str,
+    name: &str,
+    bytes: u64,
+) {
+    if APP.get().is_none() {
+        return;
+    }
     let id = std::ffi::CString::new(id).unwrap();
     let name = std::ffi::CString::new(name.replace('\0', "")).unwrap();
-    // The bridge copies both strings before requesting permission.
+    // The bridge copies both strings before checking permission.
     unsafe {
-        fp_ram_notify(
+        bridge(
             id.as_ptr(),
             name.as_ptr(),
             bytes as f64 / (1u64 << 30) as f64,
@@ -167,6 +184,14 @@ fn notification_kinds() {
         fn fp_check_notification_kinds() -> bool;
     }
     assert!(unsafe { fp_check_notification_kinds() });
+}
+
+#[test]
+fn pressure_notice_reuses_ram_actions() {
+    extern "C" {
+        fn fp_check_pressure_notice() -> bool;
+    }
+    assert!(unsafe { fp_check_pressure_notice() });
 }
 
 fn regular(app: &AppHandle) -> Option<Tab> {

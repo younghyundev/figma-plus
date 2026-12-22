@@ -45,13 +45,34 @@ bool fp_check_notification_kinds(void) {
         !ramWarning(@{});
 }
 
-void fp_ram_notify(const char *key,const char *name,double gib) {
-    if (!ramSession) return;
+// A notice about one tab: clicking selects it and Sleep starts deep sleep.
+static UNMutableNotificationContent *tabNotice(NSString *title,NSString *body,NSString *key,NSString *session) {
     UNMutableNotificationContent *content=[UNMutableNotificationContent new];
     content.categoryIdentifier=ramCategory;
-    content.title=text(@"RAM Warning",@"RAM 경고");
-    content.body=[NSString stringWithFormat:text(@"%@ is using %.2f GiB of RAM.",@"%@ · RAM %.2f GiB 사용 중"),@(name),gib];
-    content.userInfo=@{@"kind":@"ram",@"tab":@(key),@"session":ramSession};
+    content.title=title;
+    content.body=body;
+    content.userInfo=@{@"kind":@"ram",@"tab":key,@"session":session};
+    return content;
+}
+
+static NSString *pressureBody(NSString *name,double gib) {
+    return [NSString stringWithFormat:text(@"%@ is using the most RAM: %.2f GiB.",@"%@ · RAM %.2f GiB로 가장 많이 사용 중"),name,gib];
+}
+
+bool fp_check_pressure_notice(void) {
+    UNMutableNotificationContent *content=tabNotice(text(@"Low Memory",@"메모리 부족"),pressureBody(@"Doc",3.5),@"tab-1",@"current");
+    return [content.categoryIdentifier isEqual:ramCategory] &&
+        [content.body isEqual:text(@"Doc is using the most RAM: 3.50 GiB.",@"Doc · RAM 3.50 GiB로 가장 많이 사용 중")] &&
+        responseFor(content.userInfo,ramSleep,@"current")==SleepTab &&
+        responseFor(content.userInfo,UNNotificationDefaultActionIdentifier,@"current")==OpenTab &&
+        responseFor(content.userInfo,ramSleep,@"old")==Ignore;
+}
+
+void fp_ram_notify(const char *key,const char *name,double gib) {
+    if (!ramSession) return;
+    UNMutableNotificationContent *content=tabNotice(text(@"RAM Warning",@"RAM 경고"),
+        [NSString stringWithFormat:text(@"%@ is using %.2f GiB of RAM.",@"%@ · RAM %.2f GiB 사용 중"),@(name),gib],
+        @(key),ramSession);
     UNUserNotificationCenter *center=UNUserNotificationCenter.currentNotificationCenter;
     [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert|UNAuthorizationOptionBadge
         completionHandler:^(BOOL granted,NSError *error){
@@ -60,6 +81,29 @@ void fp_ram_notify(const char *key,const char *name,double gib) {
                 content:content trigger:nil];
             [center addNotificationRequest:request withCompletionHandler:nil];
         }];
+}
+
+extern bool fp_pressure_still(const char *);
+
+// Sent only with permission already granted: never ask while memory is short.
+// The tab may close, or the pressure end, while permission is checked, so
+// the main thread checks both again right before sending.
+void fp_pressure_notify(const char *key,const char *name,double gib) {
+    if (!ramSession) return;
+    NSString *tab=@(key);
+    UNMutableNotificationContent *content=tabNotice(text(@"Low Memory",@"메모리 부족"),pressureBody(@(name),gib),
+        tab,ramSession);
+    UNUserNotificationCenter *center=UNUserNotificationCenter.currentNotificationCenter;
+    [center getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *settings){
+        if (settings.authorizationStatus!=UNAuthorizationStatusAuthorized &&
+            settings.authorizationStatus!=UNAuthorizationStatusProvisional) return;
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (!fp_pressure_still(tab.UTF8String)) return;
+            UNNotificationRequest *request=[UNNotificationRequest requestWithIdentifier:NSUUID.UUID.UUIDString
+                content:content trigger:nil];
+            [center addNotificationRequest:request withCompletionHandler:nil];
+        });
+    }];
 }
 
 static BOOL official(void) {
