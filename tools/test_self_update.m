@@ -1,10 +1,24 @@
 // clang -fobjc-arc -framework AppKit tools/test_self_update.m -o /tmp/test-update
 #import "../src/self_update.m"
 #import "../src/unsaved.m"
+static NSURL *cacheRoot;
+@interface NSFileManager (FixtureCache)
+- (NSArray *)fixtureURLs:(NSSearchPathDirectory)dir inDomains:(NSSearchPathDomainMask)mask;
+@end
+@implementation NSFileManager (FixtureCache)
+- (NSArray *)fixtureURLs:(NSSearchPathDirectory)dir inDomains:(NSSearchPathDomainMask)mask {
+    return @[cacheRoot];
+}
+@end
+#define URLsForDirectory fixtureURLs
+#import "../src/update_download.m"
+#undef URLsForDirectory
 #import <assert.h>
 
 // No application or real quit dialogs in the standalone fixture.
-int fp_quit_in_progress(void) { return 1; }
+static int quitting;
+int fp_quit_in_progress(void) { return quitting; }
+int fp_quit_approved(void) { return 0; }
 int fp_korean(void) { return 0; }
 void fp_begin_quit(void) {}
 @implementation FPAlert
@@ -32,6 +46,99 @@ static void fake(NSURL *url, NSString *version) {
 
 static BOOL marked(NSURL *app) {
     return getxattr(app.fileSystemRepresentation,"com.apple.quarantine",NULL,0,0,0)>=0;
+}
+
+static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
+    assert(permitted([NSURL URLWithString:@"https://release-assets.githubusercontent.com/a?sig=x"]));
+    assert(permitted([NSURL URLWithString:@"https://github.com/younghyundev/figma-plus/releases/download/v1.2.3/latest.json"]));
+    for (NSString *bad in @[@"http://objects.githubusercontent.com/a",
+          @"https://objects.githubusercontent.com.evil.test/a",
+          @"https://github.com/other/repo/releases/download/v1/x",
+          @"https://evil@objects.githubusercontent.com/x", @"https://objects.githubusercontent.com:443/x"])
+        assert(!permitted([NSURL URLWithString:bad]));
+    cacheRoot=root;
+    NSURL *dir=folder();
+    assert([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+    NSURL *target=child(dir,@"figma-plus-1.10.0-universal.dmg");
+    NSURL *older=child(dir,@"figma-plus-1.9.0-universal.dmg");
+    NSURL *other=child(dir,@"other.dmg");
+    for (NSURL *url in @[other,older,target]) assert([fm copyItemAtURL:image toURL:url error:nil]);
+    prune(dir,@"1.0.0",nil);
+    assert(![fm fileExistsAtPath:older.path] && [fm fileExistsAtPath:target.path]);
+    prune(dir,@"1.10.0",nil);
+    assert(![fm fileExistsAtPath:target.path] && [fm fileExistsAtPath:other.path]);
+    NSURLSession *session=[NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
+    NSURLSessionDataTask *task=[session dataTaskWithURL:image];
+    NSURLRequest *bad=[NSURLRequest requestWithURL:[NSURL URLWithString:@"https://example.invalid/"]];
+    NSHTTPURLResponse *redirect=[[NSHTTPURLResponse alloc] initWithURL:bad.URL statusCode:302 HTTPVersion:nil headerFields:nil];
+    FPTransfer *blocked=[FPTransfer new];
+    __block int calls=0;
+    [blocked URLSession:session task:task willPerformHTTPRedirection:redirect newRequest:bad
+        completionHandler:^(NSURLRequest *r){ assert(!r); calls++; }];
+    void (^reject)(NSURLSessionResponseDisposition)=^(NSURLSessionResponseDisposition d){
+        assert(d==NSURLSessionResponseCancel); calls++;
+    };
+    [blocked URLSession:session dataTask:task didReceiveResponse:redirect completionHandler:reject];
+    assert([blocked.problem isEqual:@"HTTP 302"]);
+    FPTransfer *large=[FPTransfer new];
+    large.limit=10;
+    NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:bad.URL statusCode:200 HTTPVersion:@"HTTP/1.1"
+        headerFields:@{@"Content-Length":@"11"}];
+    [large URLSession:session dataTask:task didReceiveResponse:response completionHandler:reject];
+    assert(large.problem && calls==3);
+    for (NSNumber *mode in @[@0,@1,@2,@3]) {
+        BOOL success=mode.intValue==3;
+        if (mode.intValue==2)
+            assert([fm createDirectoryAtURL:target withIntermediateDirectories:NO attributes:nil error:nil]);
+        __block BOOL finished=NO;
+        FPTransfer *transfer=imageTransfer(target,mode.intValue==1 ? hash.uppercaseString : hash,^(NSURL *result){
+            assert((result!=nil)==success && NSThread.isMainThread);
+            finished=YES;
+        });
+        transfer.limit=imageLimit;
+        [transfer.stream open];
+        [transfer URLSession:session dataTask:task didReceiveData:[NSData dataWithContentsOfURL:image]];
+        NSMutableArray *names=[[fm contentsOfDirectoryAtPath:dir.path error:nil] mutableCopy];
+        [names removeObjectsInArray:@[other.lastPathComponent,target.lastPathComponent]];
+        assert(names.count==1);
+        NSURL *temp=child(dir,names.firstObject);
+        assert([names.firstObject hasPrefix:@"figma-plus-part-"]);
+        NSURL *stale=child(dir,[@"figma-plus-part-" stringByAppendingString:NSUUID.UUID.UUIDString]);
+        assert([fm copyItemAtURL:image toURL:stale error:nil]);
+        fp_clean_updates(@"1.0.0");
+        dispatch_sync(cacheQueue(),^{});
+        assert(![fm fileExistsAtPath:stale.path] && [fm fileExistsAtPath:temp.path]);
+        dispatch_suspend(cacheQueue());
+        [transfer URLSession:session task:task didCompleteWithError:mode.intValue==0 ?
+            [NSError errorWithDomain:NSURLErrorDomain code:NSURLErrorCancelled userInfo:nil] : nil];
+        assert([fm fileExistsAtPath:temp.path]);
+        dispatch_resume(cacheQueue());
+        NSDate *deadline=[NSDate dateWithTimeIntervalSinceNow:5];
+        while (!finished && deadline.timeIntervalSinceNow>0)
+            [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert(finished && ![fm fileExistsAtPath:temp.path]);
+        if (mode.intValue==2) assert([fm removeItemAtURL:target error:nil]);
+        assert([fm fileExistsAtPath:target.path]==success);
+    }
+    NSURL *link=child(dir,[@"figma-plus-part-" stringByAppendingString:NSUUID.UUID.UUIDString]);
+    NSURL *sub=child(dir,[@"figma-plus-part-" stringByAppendingString:NSUUID.UUID.UUIDString]);
+    assert([fm createSymbolicLinkAtURL:link withDestinationURL:other error:nil]);
+    assert([fm createDirectoryAtURL:sub withIntermediateDirectories:NO attributes:nil error:nil]);
+    __block BOOL hit=NO;
+    NSString *url=[base stringByAppendingString:@"/download/v1.10.0/figma-plus-1.10.0-universal.dmg"];
+    fp_fetch_image(@{@"version":@"1.10.0",@"dmg":url,@"sha256":hash},^(NSURL *result){
+        assert(NSThread.isMainThread && [result.path isEqual:target.path]);
+        hit=YES;
+    });
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:3];
+    while (!hit && end.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    assert(hit && [fm fileExistsAtPath:link.path] && [fm fileExistsAtPath:sub.path]);
+    FPTransfer *limited=[FPTransfer new];
+    limited.limit=1;
+    [limited URLSession:session dataTask:task didReceiveData:[@"xx" dataUsingEncoding:NSUTF8StringEncoding]];
+    [session invalidateAndCancel];
+    assert(limited.problem && !limited.count);
 }
 
 int main(void) {
@@ -78,6 +185,7 @@ int main(void) {
         assert(run(@"/usr/bin/hdiutil",@[@"create",@"-format",@"UDZO",@"-srcfolder",folder,image.path]));
         NSString *hash=digest(image,nil);
         assert(fp_valid_hash(hash) && !fp_valid_hash(hash.uppercaseString));
+        testDownload(root,image,hash);
         NSDictionary *release=@{@"version":version,@"sha256":hash};
         NSDictionary *bad=@{@"version":version,@"sha256":hash.uppercaseString};
         NSURL *downloads=child(root,@"downloads");
@@ -114,22 +222,34 @@ int main(void) {
         pending=child(child(root,@"cancel"),@"stage.app");
         fake(pending,@"2");
         fp_reply_quit(0);
-        assert(pending && [fm fileExistsAtPath:pending.path]);
-        fp_finish_install(NO);
+        assert(!pending && !destination);
         assert(!fp_install_pending() && ![fm fileExistsAtPath:child(root,@"cancel").path]);
         assert([info(app)[@"CFBundleShortVersionString"] isEqual:version]);
         NSURL *dir=child(root,@"preparing");
-        assert([fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil]);
+        assert([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]);
         for (NSNumber *failed in @[@NO,@YES]) {
             fake(child(dir,@"new.app"),version);
             preparing=job=fixture(root,child(dir,@"new.app"));
             NSString *problem=runPreparation(job,^NSString *{ return failed.boolValue ? @"error" : nil; });
+            quitting=1;
             completePreparation(job,app,problem,^(NSString *message){ assert(0); });
+            assert(fp_install_pending());
+            quitting=0;
             assert(!fp_install_pending() && !destination);
             assert(![fm fileExistsAtPath:job.work.path] && ![fm fileExistsAtPath:dir.path]);
         }
 
-        assert([fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil]);
+        assert([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]);
+        preparing=job=fixture(root,child(dir,@"new.app"));
+        // With no NSApp the terminate request returns without a quit callback.
+        fake(job.stage,version);
+        __block BOOL warned=NO;
+        fp_prepare_install(image,release,^(NSString *message){ warned=message.length>0; });
+        assert(warned && preparing==job);
+        assert(cleanup(job));
+        completePreparation(job,app,nil,^(NSString *message){ assert(0); });
+        assert(!fp_install_pending() && !destination && ![fm fileExistsAtPath:dir.path]);
+        assert([fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil]);
         preparing=job=fixture(root,child(dir,@"new.app"));
         dispatch_semaphore_t mounted=dispatch_semaphore_create(0);
         __block BOOL stopped=NO;

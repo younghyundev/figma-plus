@@ -2,13 +2,15 @@
 set -eu
 
 usage() {
-    echo "Usage: sh release.sh [--commit <rev>] [--skip-smoke] [--notes <file>] [--publish]" >&2
+    echo "Usage: sh release.sh [--commit <rev>] [--skip-smoke] [--notes <file>] [--publish [--skip-existing]] [--legacy-feed]" >&2
     exit 2
 }
 
 rev=HEAD
 smoke=true
 publish=false
+legacy=false
+skip_existing=false
 notes=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -17,6 +19,8 @@ while [ "$#" -gt 0 ]; do
             if [ "$1" = --commit ]; then rev=$2; else notes=$2; fi
             shift ;;
         --skip-smoke) smoke=false ;;
+        --legacy-feed) legacy=true ;;
+        --skip-existing) skip_existing=true ;;
         --publish) publish=true ;;
         *) usage ;;
     esac
@@ -57,10 +61,7 @@ src="$tmp/source"
 export PATH="$HOME/.cargo/bin:$PATH"
 unset RUSTUP_TOOLCHAIN
 
-if $publish || [ -n "$notes" ]; then
-    step="expected a readable, non-empty --notes file"
-    [ -f "$notes" ] && [ -r "$notes" ] && [ -s "$notes" ] || exit 1
-fi
+if $skip_existing && ! $publish; then usage; fi
 if $publish; then
     step="cannot refresh origin/main"
     git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
@@ -86,12 +87,23 @@ if $publish; then
     git merge-base --is-ancestor "$commit" refs/remotes/origin/main
     step="cannot check remote tag $tag"
     remote_tag=$(git ls-remote --tags origin "refs/tags/$tag")
-    step="tag $tag already exists on origin"
-    [ -z "$remote_tag" ] || exit 1
+    if [ -n "$remote_tag" ]; then
+        step="tag $tag already exists on origin"
+        if $skip_existing; then echo "$step"; exit 0; fi
+        exit 1
+    fi
     step="cannot check existing releases"
     gh api --paginate 'repos/{owner}/{repo}/releases' --jq '.[].tag_name' > "$tmp/releases"
     step="release $tag already exists"
-    if grep -Fxq "$tag" "$tmp/releases"; then exit 1; fi
+    if grep -Fxq "$tag" "$tmp/releases"; then
+        if $skip_existing; then echo "$step"; exit 0; fi
+        exit 1
+    fi
+fi
+
+if $publish || [ -n "$notes" ]; then
+    step="expected a readable, non-empty --notes file"
+    [ -f "$notes" ] && [ -r "$notes" ] && grep -q '[^[:space:]]' "$notes" || exit 1
 fi
 
 # Older commits predate the toolchain pin and minimum OS plist key.
@@ -170,8 +182,13 @@ sha256=$(awk 'NR==1 {print $1}' "$tmp/SHA256SUMS.txt")
 printf '%s\n' "$sha256" | grep -Eq '^[0-9a-f]{64}$'
 mkdir -p "$dist"
 mv -f "$tmp/$dmg" "$tmp/SHA256SUMS.txt" "$dist/"
+step="cannot write release feed"
+base=https://github.com/younghyundev/figma-plus/releases
+published=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+printf '{"version":"%s","published":"%s","url":"%s","sha256":"%s","dmg":"%s"}\n' \
+    "$version" "$published" "$base/tag/$tag" "$sha256" "$base/download/$tag/$dmg" > "$dist/latest.json"
 set -- gh release create "$tag" --target "$commit" --title "figma-plus $tag · macOS Universal" \
-    --notes-file "${notes:-$root/NOTES.md}" --latest "$dist/$dmg" "$dist/SHA256SUMS.txt"
+    --notes-file "${notes:-$root/NOTES.md}" --latest "$dist/$dmg" "$dist/SHA256SUMS.txt" "$dist/latest.json"
 print_arg() {
     arg=$1
     case "$arg" in
@@ -196,6 +213,8 @@ else
     for value do print_arg "$value"; done
     echo ')'
 fi
+
+$legacy || exit 0
 
 # Use the same commands for publishing and the copyable dry-run instructions.
 gist=dccabcf435a9e483e03e26d148132b39

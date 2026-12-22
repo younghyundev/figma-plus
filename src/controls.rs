@@ -343,6 +343,32 @@ mod tests {
     }
 
     #[test]
+    fn only_exact_release_asset_enables_download() {
+        let dmg = "https://github.com/younghyundev/figma-plus/releases/download/v1.10.0/figma-plus-1.10.0-universal.dmg";
+        let check = |url: &str, hash: &str| {
+            let feed = format!(
+                r#"{{"version":"1.10.0","url":"https://github.com/younghyundev/figma-plus/releases/tag/v1.10.0","sha256":"{hash}","dmg":"{url}"}}"#
+            );
+            unsafe { fp_validate_json(feed.as_ptr(), feed.len()) }
+        };
+        let hash = "a".repeat(64);
+        assert_eq!(check(dmg, &hash), 2);
+        assert_eq!(check(dmg, "bad"), 1);
+        for bad in [
+            dmg.replace("https:", "http:"),
+            dmg.replace("github.com", "github.com@evil.test"),
+            dmg.replace("/figma-plus/", "/figma-webview/"),
+            dmg.replace("/v1.10.0/", "/v1.10.1/"),
+            dmg.replace("-1.10.0-", "-1.10.1-"),
+            format!("{dmg}?x"),
+            format!("{dmg}#x"),
+            format!(r"{dmg}\u0000"),
+        ] {
+            assert_eq!(check(&bad, &hash), 1);
+        }
+    }
+
+    #[test]
     fn scale_restore_and_bounds() {
         for value in STOPS {
             assert_eq!(fp_scale(value, 0), value);

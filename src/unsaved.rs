@@ -13,7 +13,7 @@ use std::{
 extern "C" {
     fn fp_unsaved_warning(kind: i32) -> i32;
     fn fp_install_quit() -> i32;
-    fn fp_finish_install(allow: i32);
+    fn fp_finish_exit(allow: i32);
     fn fp_reply_quit(allow: i32);
 }
 
@@ -34,6 +34,7 @@ thread_local! {
     static RUNNING:Cell<bool>=const {Cell::new(false)};
     static BATCHES:RefCell<VecDeque<Box<dyn FnOnce()>>>=RefCell::default();
     static QUITTING: Cell<bool> = const { Cell::new(false) };
+    static NATIVE_REPLY: Cell<bool> = const { Cell::new(false) };
     static APPROVED: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -122,7 +123,7 @@ fn window_warning(app: &AppHandle) -> bool {
     let start = Instant::now();
     let allow = warn(true);
     if let Some(end) = extend_budget(start, Instant::now()) {
-        schedule_timeout(app, end, None);
+        schedule_timeout(app, end);
     }
     allow
 }
@@ -231,51 +232,75 @@ pub fn approved() -> bool {
 }
 
 #[no_mangle]
+extern "C" fn fp_quit_approved() -> i32 {
+    approved().into()
+}
+
+#[no_mangle]
 extern "C" fn fp_quit_in_progress() -> i32 {
     QUITTING.get().into()
 }
 
-fn decide_quit(allow: bool, finish_install: impl FnOnce(i32)) {
+// AppKit has one outstanding termination reply. A second request joins
+// the same decision, including when Tauri started the first check.
+fn begin_quit(native: bool) -> bool {
+    if native {
+        NATIVE_REPLY.set(true);
+    }
+    !QUITTING.replace(true)
+}
+
+fn decide_quit(allow: bool, finish_install: impl FnOnce(i32)) -> bool {
+    let reply = NATIVE_REPLY.replace(false);
     APPROVED.set(allow);
-    finish_install(allow.into());
     if !allow {
         QUITTING.set(false);
+    }
+    // Native exits finish through WillTerminate or fp_reply_quit.
+    if !reply {
+        finish_install(allow.into());
+    }
+    reply
+}
+
+fn recover_quit(owns_batch: bool, cancel_install: impl FnOnce(i32)) {
+    if APPROVED.get() {
+        decide_quit(false, cancel_install);
+        if owns_batch {
+            finished();
+        }
     }
 }
 
 pub fn quit(app: &AppHandle, native: bool) {
-    if QUITTING.get() {
-        if native {
-            unsafe { fp_reply_quit(0) }
-        }
+    if !begin_quit(native) {
         return;
     }
-    QUITTING.set(true);
     let end = Instant::now() + BUDGET;
     WAITING_QUIT.set(Some(end));
-    schedule_timeout(app, end, Some(native));
+    schedule_timeout(app, end);
     let app = app.clone();
     batch(move || {
         if WAITING_QUIT.get() == Some(end) {
             WAITING_QUIT.set(None);
-            start_quit(&app, native, end, true);
+            start_quit(&app, end, true);
         } else {
             finished();
         }
     });
 }
 
-fn schedule_timeout(app: &AppHandle, end: Instant, native: Option<bool>) {
+fn schedule_timeout(app: &AppHandle, end: Instant) {
     let timer = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(end.saturating_duration_since(Instant::now()));
         let handle = timer.clone();
         let _ = timer.run_on_main_thread(move || {
-            if let Some(native) = native.filter(|_| WAITING_QUIT.get() == Some(end)) {
+            if WAITING_QUIT.get() == Some(end) {
                 // A previous close may still be waiting for WebKit. No more
                 // probes fit in the budget, so ask about the remaining windows.
                 WAITING_QUIT.set(None);
-                start_quit(&handle, native, end, false);
+                start_quit(&handle, end, false);
             } else if DEADLINE.get() == Some(end) {
                 resolve(SERIAL.get(), Outcome::Unknown);
             }
@@ -283,7 +308,7 @@ fn schedule_timeout(app: &AppHandle, end: Instant, native: Option<bool>) {
     });
 }
 
-fn start_quit(app: &AppHandle, native: bool, end: Instant, owns_batch: bool) {
+fn start_quit(app: &AppHandle, end: Instant, owns_batch: bool) {
     DEADLINE.set(Some(end));
     tabs::snapshot(app);
     let windows: Vec<_> = app.windows().into_values().collect();
@@ -297,7 +322,7 @@ fn start_quit(app: &AppHandle, native: bool, end: Instant, owns_batch: bool) {
         windows.into_iter(),
         Box::new(move |allow| {
             DEADLINE.set(None);
-            decide_quit(allow, |value| unsafe { fp_finish_install(value) });
+            let reply = decide_quit(allow, |value| unsafe { fp_finish_exit(value) });
             if !allow {
                 for tab in active
                     .into_iter()
@@ -306,12 +331,21 @@ fn start_quit(app: &AppHandle, native: bool, end: Instant, owns_batch: bool) {
                     let _ = strip::restore(&tab);
                 }
             }
-            if native {
+            if reply {
                 unsafe { fp_reply_quit(allow.into()) }
             } else if allow {
                 app.exit(0)
             }
-            if !allow && owns_batch {
+            if allow {
+                // An accepted exit normally ends the event loop. If it survives,
+                // release the batch and discard the staged update.
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let _ = app.run_on_main_thread(move || {
+                        recover_quit(owns_batch, |value| unsafe { fp_finish_exit(value) });
+                    });
+                });
+            } else if owns_batch {
                 finished();
             }
         }),
@@ -488,15 +522,37 @@ impl Closing {
 #[test]
 fn install_follows_quit_decision() {
     for allow in [false, true] {
-        QUITTING.set(true);
-        let mut decision = None;
-        decide_quit(allow, |value| {
+        for native in [false, true] {
+            assert!(begin_quit(false));
+            if native {
+                assert!(!begin_quit(true));
+            }
+            let mut calls = 0;
+            let reply = decide_quit(allow, |value| {
+                calls += 1;
+                assert_eq!(value, i32::from(allow));
+            });
+            assert_eq!(reply, native);
+            assert_eq!(calls, usize::from(!native));
             assert_eq!(approved(), allow);
-            decision = Some(value);
-        });
-        assert_eq!(decision, Some(i32::from(allow)));
-        assert_eq!(fp_quit_in_progress(), i32::from(allow));
+            recover_quit(false, |_| {});
+            assert_eq!(fp_quit_in_progress(), 0);
+        }
     }
-    QUITTING.set(false);
-    APPROVED.set(false);
+}
+
+#[test]
+fn refused_exit_releases_batch_and_stage() {
+    assert!(begin_quit(true));
+    RUNNING.set(true);
+    assert!(decide_quit(true, |_| panic!()));
+    assert!(approved());
+    let mut cancelled = false;
+    recover_quit(true, |value| cancelled = value == 0);
+    assert!(cancelled && !RUNNING.get() && !approved());
+    assert!(begin_quit(false));
+    let mut cancellation = None;
+    assert!(!decide_quit(false, |value| cancellation = Some(value)));
+    assert_eq!(cancellation, Some(0));
+    assert_eq!(fp_quit_in_progress(), 0);
 }
