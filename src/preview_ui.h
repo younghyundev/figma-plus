@@ -3,6 +3,8 @@ static NSPanel *previewPanel;
 static NSTimer *previewTimer;
 static id previewMonitor,previewObserver;
 static NSTimeInterval previewExit;
+// Cells whose tooltip a pending or visible preview replaced.
+static NSHashTable<FPCell *> *quietCells;
 
 static NSArray<NSString *> *previewLines(FPCell *cell) {
     NSString *name=fp_alias_file_name(cell.name);
@@ -59,7 +61,7 @@ static void dismissPreview(void) {
 static void showPreview(void) {
     FPCell *cell=previewCell;
     NSWindow *window=cell.window;
-    if (!window.isVisible || cell.selectedTab || cell.hiddenOrHasHiddenAncestor ||
+    if (previewsOff || !window.isVisible || cell.selectedTab || cell.hiddenOrHasHiddenAncestor ||
         NSIsEmptyRect(cell.visibleRect)) {
         dismissPreview();
         return;
@@ -109,9 +111,12 @@ static void refreshPreview(NSString *key) {
 }
 
 static void previewHover(FPCell *cell,BOOL entered) {
-    BOOL eligible=entered && !cell.selectedTab;
+    BOOL eligible=previewSuppressesTip(entered,cell.selectedTab);
     cell.toolTip=eligible ? nil : cell.captionHint;
     cell.closeButton.toolTip=eligible ? nil : @"Close tab";
+    if (!quietCells) quietCells=[NSHashTable weakObjectsHashTable];
+    if (eligible) [quietCells addObject:cell];
+    else [quietCells removeObject:cell];
     if (!eligible) {
         if (previewCell==cell) {
             BOOL visible=previewPanel.isVisible;
@@ -137,4 +142,77 @@ static void previewHover(FPCell *cell,BOOL entered) {
     else previewTimer=[NSTimer scheduledTimerWithTimeInterval:.6 repeats:NO block:^(__unused NSTimer *timer){
         showPreview();
     }];
+}
+
+// Main thread. Turning previews off closes the panel, restores tooltips and
+// drops every image and pending capture; turning them on starts afresh.
+bool fp_saved_tab_previews(void) {
+    return ![NSUserDefaults.standardUserDefaults boolForKey:previewsOffKey];
+}
+
+bool fp_tab_previews(void) { return !previewsOff; }
+
+void fp_set_tab_previews(bool enabled, bool persist) {
+    if (persist) [NSUserDefaults.standardUserDefaults setBool:!enabled forKey:previewsOffKey];
+    previewsOff=!enabled;
+    if (enabled) return;
+    for (FPCell *cell in quietCells.allObjects) {
+        cell.toolTip=cell.captionHint;
+        cell.closeButton.toolTip=@"Close tab";
+    }
+    [quietCells removeAllObjects];
+    dismissPreview();
+    [pendingSnapshots removeAllObjects];
+    [snapshots removeAllObjects];
+    [captureOrder removeAllObjects];
+}
+
+size_t fp_preview_count(void) { return snapshots.count+pendingSnapshots.count; }
+
+// Smoke only: a stored image that turning previews off must remove.
+void fp_preview_seed(const char *key) {
+    NSString *name=@(key);
+    finishSnapshot(name,beginSnapshot(name),[[NSImage alloc] initWithSize:NSMakeSize(4,4)]);
+}
+
+// Stands in for WKWebView in tests and counts snapshot requests.
+@interface FPPreviewProbe : NSObject
+@property NSInteger requests;
+@end
+@implementation FPPreviewProbe
+- (NSRect)bounds { return NSMakeRect(0,0,320,180); }
+- (NSURL *)URL { return [NSURL URLWithString:@"https://www.figma.com/design/A"]; }
+- (NSWindow *)window { return nil; }
+- (BOOL)isHiddenOrHasHiddenAncestor { return NO; }
+- (void)takeSnapshotWithConfiguration:(WKSnapshotConfiguration *)config
+    completionHandler:(void (^)(NSImage *,NSError *))done { self.requests++; }
+@end
+
+// Needs no window; never persists.
+int fp_test_tab_previews(void) {
+    @autoreleasepool {
+        BOOL was=previewsOff;
+        NSImage *image=[[NSImage alloc] initWithSize:NSMakeSize(4,4)];
+        FPPreviewProbe *web=[FPPreviewProbe new];
+        fp_set_tab_previews(true,false);
+        finishSnapshot(@"a",beginSnapshot(@"a"),image);
+        NSObject *late=beginSnapshot(@"b");
+        fp_capture_preview("c","live",(__bridge void *)web,false);
+        if (snapshots.count!=1 || pendingSnapshots.count!=2 || web.requests!=1) return 1;
+        if (!previewSuppressesTip(YES,NO) || previewSuppressesTip(YES,YES) || previewSuppressesTip(NO,NO)) return 2;
+        fp_set_tab_previews(false,false);
+        if (fp_preview_count() || captureOrder.count) return 3;
+        finishSnapshot(@"b",late,image);
+        if (snapshots.count) return 4;
+        fp_capture_preview("c","live",(__bridge void *)web,false);
+        fp_capture_preview("c","live",(__bridge void *)web,true);
+        if (web.requests!=1 || pendingSnapshots.count) return 5;
+        if (previewSuppressesTip(YES,NO) || fp_tab_previews()) return 6;
+        fp_set_tab_previews(true,false);
+        fp_capture_preview("c","live",(__bridge void *)web,false);
+        if (web.requests!=2 || !fp_tab_previews() || !previewSuppressesTip(YES,NO)) return 7;
+        [pendingSnapshots removeAllObjects];
+        previewsOff=was;
+        return 0;
+    }
 }

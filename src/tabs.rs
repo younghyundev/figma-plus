@@ -3,7 +3,7 @@ use crate::{allowed, open_in, policy, session, Tab, Url, HOME};
 use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString, NSScreen};
 use objc2_foundation::{MainThreadMarker, NSRect};
 use tauri::{
-    menu::{Menu, MenuItem, Submenu},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     AppHandle, Manager,
 };
 
@@ -52,6 +52,9 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         )?)?;
     }
     tabs.append(&crate::worksets::menu(app)?)?;
+    // New items go after the existing ones, which keep their order.
+    tabs.append(&PredefinedMenuItem::separator(app)?)?;
+    tabs.append(&crate::preview::menu(app)?)?;
     menu.insert(&tabs, 3)?;
     Ok(menu)
 }
@@ -127,6 +130,9 @@ pub fn action(app: &AppHandle, id: &str) -> tauri::Result<()> {
     }
     if let Some(value) = id.strip_prefix("ram-warning-") {
         return crate::ram_warning::choose(app, value);
+    }
+    if id == crate::preview::MENU_ID {
+        return crate::preview::toggle(app);
     }
     if id == "new-window" {
         return strip::new_window(app, false).map(drop);
@@ -420,6 +426,7 @@ pub fn snapshot(app: &AppHandle) {
 #[path = "smoke_windows.rs"]
 mod windows;
 pub fn smoke(app: &AppHandle) -> tauri::Result<()> {
+    crate::preview::smoke(app)?;
     crate::worksets::smoke(app)?;
     windows::smoke_windows(app)?;
     let workspace = app.get_window("workspace").unwrap();

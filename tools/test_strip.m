@@ -363,6 +363,35 @@ static void checkPreviews(FPStrip *strip) {
     [first mouseExited:event];
 }
 
+// Tabs > Tab Previews off: no panel, tooltips back, captures gone; on again
+// hides the tooltip for the next preview.
+static void checkPreviewToggle(FPStrip *strip) {
+    FPCell *first=strip.cells[1];
+    NSString *name=first.name, *ram=first.ram;
+    NSEvent *event=[NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:strip.window.windowNumber context:nil
+        eventNumber:1 clickCount:1 pressure:1];
+    finishSnapshot(first.key,beginSnapshot(first.key),[[NSImage alloc] initWithSize:NSMakeSize(320,180)]);
+    [first mouseEntered:event];
+    [previewTimer fire];
+    NSCAssert(previewPanel.visible && !first.toolTip && !first.closeButton.toolTip,@"Preview before toggle");
+    fp_set_tab_previews(false,false);
+    NSCAssert(!previewPanel && !previewTimer && !previewMonitor,@"Toggle off closes the preview");
+    NSCAssert([first.toolTip isEqual:first.captionHint] && first.closeButton.toolTip.length,@"Toggle off restores tooltips");
+    NSCAssert(!snapshots.count && !fp_preview_count(),@"Toggle off clears images");
+    [first mouseExited:event];
+    [first mouseEntered:event];
+    NSCAssert(!previewTimer && !previewPanel && [first.toolTip isEqual:first.captionHint],@"Hover while off");
+    [strip update:first.key title:name icon:@"◆" ram:@"512 MiB" active:NO];
+    NSCAssert([first.toolTip containsString:@"512 MiB"],@"Caption update while off and hovering");
+    [first mouseExited:event];
+    fp_set_tab_previews(true,false);
+    [first mouseEntered:event];
+    NSCAssert((previewTimer || previewPanel.visible) && !first.toolTip,@"Hover after toggle on");
+    [first mouseExited:event];
+    [strip update:first.key title:name icon:@"◆" ram:ram active:NO];
+}
+
 int main(void) {
     @autoreleasepool {
         checkAliasEditor();
@@ -384,6 +413,7 @@ int main(void) {
         checkTitles(strip,names);
         checkSnapshots();
         checkPreviews(strip);
+        checkPreviewToggle(strip);
         checkCloseButton(strip);
         strip.invoke=^(NSString *command){ (void)command; };
         NSEvent *(^mouse)(NSEventType,CGFloat)=^NSEvent *(NSEventType type,CGFloat x){

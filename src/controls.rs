@@ -1,4 +1,4 @@
-use crate::{desktop, strip, strip::Caption, Tab, Url};
+use crate::{desktop, release_version::version, strip, strip::Caption, Tab, Url};
 use std::{
     cell::RefCell,
     collections::VecDeque,
@@ -37,19 +37,6 @@ extern "C" fn fp_scale(value: i32, delta: i32) -> i32 {
     STOPS[index
         .saturating_add_signed(delta as isize)
         .min(STOPS.len() - 1)]
-}
-
-fn version(value: &str) -> Option<[u64; 3]> {
-    let mut parts = value.split('.');
-    let mut numbers = [0; 3];
-    for number in &mut numbers {
-        let part = parts.next()?;
-        if !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *number = part.parse().ok()?;
-    }
-    parts.next().is_none().then_some(numbers)
 }
 
 fn release_url(value: &str) -> bool {
@@ -186,6 +173,16 @@ fn controls_failure(code: i32) -> String {
         55 => "notification menu, default state or hidden webview",
         56 => "built-in update public key",
         57 => "update signature round trip",
+        60 => "What's New is not the last Help item",
+        61 => "What's New title or shortcut",
+        62 => "What's New not after Troubleshooting and a separator",
+        63 => "Troubleshooting moved from its place on main",
+        64 => "What's New enabled state does not match the notes",
+        65 => "What's New scheduled or shown in an isolated run",
+        66 => "What's New window title or lifetime",
+        67 => "What's New buttons",
+        68 => "What's New notes view or its width",
+        69 => "What's New Return or Escape keys",
         100..=179 | 200..=239 => {
             let step = ((code % 100) / 10) as usize;
             let key = if code >= 200 {

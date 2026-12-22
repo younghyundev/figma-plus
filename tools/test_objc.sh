@@ -2,6 +2,8 @@
 # Builds and runs the standalone Objective-C tests that need no screen.
 # test_strip.m is left out: it opens a window and posts mouse events, which
 # hosted runners do not handle reliably (see the smoke test note in ci.yml).
+# test_whats_new.m runs without --screen here for the same reason; stand-in
+# windows cover when it appears, and --screen opens the real window.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
@@ -15,12 +17,14 @@ cc() {
 }
 
 rustc --edition 2021 --crate-type staticlib -O tools/quit_fixture.rs -o "$out/libquit_fixture.a"
+rustc --edition 2021 --crate-type staticlib -O tools/whats_new_fixture.rs -o "$out/libwhats_new_fixture.a"
 cc test-self-update -framework AppKit -framework Security tools/test_self_update.m
 cc test-update-ui -framework AppKit -framework Security -framework UniformTypeIdentifiers tools/test_update_ui.m
 cc test-update-quit -framework AppKit -framework Security tools/test_update_quit.m "$out/libquit_fixture.a"
 cc test-titled-link -framework AppKit -framework WebKit tools/test_titled_link.m
+cc test-whats-new -framework AppKit tools/test_whats_new.m "$out/libwhats_new_fixture.a"
 
-for test in test-self-update test-update-ui test-update-quit test-titled-link; do
+for test in test-self-update test-update-ui test-update-quit test-titled-link test-whats-new; do
     echo "== $test"
     (cd "$out" && "./$test")
 done
