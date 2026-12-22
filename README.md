@@ -10,11 +10,11 @@ This is an unofficial app and is not affiliated with Figma. Figma is a trademark
 
 ## Features
 
-- **Tabs and windows:** Pin, color and group tabs, give them aliases, preview inactive tabs and restore sessions. Save window arrangements as work sets. Private windows are excluded from saved sessions.
-- **Memory and sleep:** See WebContent memory by tab, review its history and put documents to sleep after syncing. Set a memory limit for inactive Files tabs and receive configurable RAM warnings.
+- **Tabs and windows:** Pin, color and group tabs, give them aliases, preview inactive tabs and restore sessions. Turn previews off when sharing your screen. Save window arrangements as work sets. Private windows are excluded from saved sessions.
+- **Memory and sleep:** See WebContent memory by tab, review its history and put documents to sleep after syncing. Set a memory limit for inactive Files tabs and receive configurable RAM warnings. Get a notification when macOS reports memory pressure.
 - **Exports:** Save Figma downloads in their original format or convert PNG, JPEG and ZIP exports to WebP. Drag files from Finder onto the canvas.
 - **Notifications:** Optionally receive experimental Figma notifications in macOS.
-- **Updates:** Check for releases, download and verify updates in the background, then install them after you confirm.
+- **Updates:** Check for releases, download and verify updates in the background, then install them after you confirm. See what changed after an update.
 
 ## Install
 
@@ -42,7 +42,7 @@ Open Home with ⌘O to see pinned tabs, open tabs, work sets and recently closed
 | Control Tab / Control Shift Tab | Move between tabs |
 | ⌘⇧O | Open a copied Figma HTTPS link |
 
-Hover over an inactive tab for its last screen, original name and memory or sleep status. Right-click a tab to pin, move, reload, sleep or close it, copy its link, open it in a browser or the official Figma app, change its color or set an alias. Aliases last until the tab closes or the app quits. Shift-click unpinned tabs to select several and group or color them. Click a group name to collapse it; drag the name to move the group between windows. Deleting a group closes its tabs; reopen it from Home or with ⌘⇧T.
+Hover over an inactive tab for its last screen, original name and memory or sleep status. **Tabs → Tab Previews** is on by default. Turn it off when sharing your screen to clear captured previews and stop new captures; the standard tooltip remains. Turning it on resumes captures. Right-click a tab to pin, move, reload, sleep or close it, copy its link, open it in a browser or the official Figma app, change its color or set an alias. Aliases last until the tab closes or the app quits. Shift-click unpinned tabs to select several and group or color them. Click a group name to collapse it; drag the name to move the group between windows. Deleting a group closes its tabs; reopen it from Home or with ⌘⇧T.
 
 Choose **Tabs → Work Sets → Save Windows…** to save up to 20 arrangements. Opening a set adds windows without closing your current ones; already open files are skipped. Private windows and aliases are excluded. Restored tabs load on selection, and window positions, tab order, pins, colors and groups are saved. Zoom, selection and unsynced edits are not restored.
 
@@ -50,7 +50,7 @@ The app tries to reuse an open document when opening a link. A link to a differe
 
 ### Memory and sleep
 
-Tab RAM readings refresh every five seconds. Shared WebContent processes show the same value; the total counts each process once and excludes the app, GPU and network services. A document reaches the default 3 GiB warning threshold when its reading turns orange and macOS sends a notification. **Tabs → RAM Warning** changes the threshold or turns warnings off. Open tab memory with ⌘⇧M and choose **View History…** for up to 24 hours of readings.
+Tab RAM readings refresh every five seconds. Shared WebContent processes show the same value; the total counts each process once and excludes the app, GPU and network services. A document reaches the default 3 GiB warning threshold when its reading turns orange and macOS sends a notification. **Tabs → RAM Warning** changes the threshold or turns warnings off. Open tab memory with ⌘⇧M and choose **View History…** for up to 24 hours of readings. When macOS reports memory pressure, the app can notify you of the heaviest eligible document tab and its RAM use. It sends one notification per pressure episode only if macOS notifications are already allowed. **Sleep** opens the deep sleep confirmation; clicking the notification opens the tab. Pinned, sleeping and scheduled tabs are excluded.
 
 To sleep a document, keep another tab open in the window and choose **Deep Sleep…** from its context menu. Choose immediate sleep or a 15-minute timer. Selecting or pinning the tab cancels the timer. Select a sleeping tab or choose **Wake Tab** to reload it. Confirm that Figma has synced first: the app cannot verify sync, and sleep or reload can lose unsynced edits, zoom, selection and undo history. Figma's unsaved-changes warning may not always appear.
 
@@ -66,7 +66,7 @@ ZIP conversion preserves paths and entry order, renames collisions and leaves ot
 
 Enable **figma-plus → Receive Figma Notifications (Experimental)** and allow macOS notifications. It is off by default. The adjacent menu item shows connection status; unread notifications add a Dock dot and clicking one opens its link. The connection uses your Figma session and pauses while the official app is running or only private windows are open. Figma may change its private notification channel.
 
-The app checks for updates at launch and every three hours without opening a window. It verifies the feed signature before downloading the DMG in the background and checks its SHA-256. When it is ready, **Update** appears in the tab bar. Click it to choose **Install and Restart**. The cache keeps the latest verified DMG.
+The app checks for updates at launch and every three hours without opening a window. It verifies the feed signature before downloading the DMG in the background and checks its SHA-256. When it is ready, **Update** appears in the tab bar. Click it to choose **Install and Restart**. The cache keeps the latest verified DMG. After an update, the bundled release notes open once. Choose **Help → What’s New** to see them again without a network connection. First installations do not show them automatically; the menu is disabled if notes are unavailable.
 
 Choose **figma-plus → Check for Updates…** to fetch the feed again. If downloading or verification fails, open the release page and download the DMG. The app watches Downloads for 30 minutes and may request access; you can also use **Choose DMG…**. If the feed signature is missing or invalid, install from the release page manually. Before installation, the app checks the signature, SHA-256, bundle ID and version. Canceling quit cancels installation. The app is replaced when it actually exits. If replacement fails, the old app remains and reports the error at the next launch. The DMG remains.
 
@@ -78,7 +78,7 @@ The app remembers the highest signed version it has seen and ignores older feeds
 
 WKWebView retains its own login session; the app does not import the official app's session or ship account data. Navigation is restricted to HTTPS on `figma.com` and `www.figma.com`; external identity providers and other popups are blocked, so SSO may fail. This does not filter page subresources.
 
-Session data lives in `~/Library/Application Support/dev.younghyun.canvaspreview/`. `tabs.txt` stores sanitized document URLs with file IDs, window geometry, tab colors and groups; `closed.txt` stores the last 12 closed items. `worksets.json` stores set names and file IDs. Treat file IDs as private. Private tabs are excluded. Export preferences and the memory limit are also stored locally. Tab previews and memory history stay in memory only and disappear when the app quits. Notification history is not saved by the app, though macOS may retain delivered notifications.
+Session data lives in `~/Library/Application Support/dev.younghyun.canvaspreview/`. `tabs.txt` stores sanitized document URLs with file IDs, window geometry, tab colors and groups; `closed.txt` stores the last 12 closed items. `worksets.json` stores set names and file IDs. Treat file IDs as private. Private tabs are excluded. Export preferences and the memory limit are also stored locally. App defaults also store the last launched version and whether tab previews are disabled. Tab previews and memory history stay in memory only and disappear when the app quits. Notification history is not saved by the app, though macOS may retain delivered notifications.
 
 Each update check sends an anonymous GET to the [release feed](https://github.com/younghyundev/figma-plus/releases/latest/download/latest.json), without cookies, account details, device ID or installed version. DMG downloads also send no cookies or account details and are cached in `~/Library/Caches/dev.younghyun.canvaspreview/Updates/`. Version comparison happens locally. No diagnostics are sent to a server.
 
@@ -93,7 +93,7 @@ sh package.sh
 open 'target/release/figma-plus.app'
 ```
 
-The optional argument is a Figma HTTPS link. `package.sh` builds for macOS 12 or later and ad hoc signs the app for local testing. Rust manages sessions and tab actions; AppKit draws native controls; WKWebView runs Figma.
+The optional argument is a Figma HTTPS link. `package.sh` builds for macOS 12 or later and ad hoc signs the app for local testing. If `release-notes/<version>.md` exists, it includes the notes in the app. Notes must be at most 64 KiB and 2,000 lines. Rust manages sessions and tab actions; AppKit draws native controls; WKWebView runs Figma.
 
 Run `cargo run --release --locked -- --probe` for a heuristic compatibility check after page load. It reports WebAssembly, WebGL 2, WebGPU, login, canvas and editor URL indicators, not rendering correctness. Verify interactions manually with a disposable design. External SSO can fail, and authenticated editing, GPU performance and local fonts require separate testing. The private WKWebView memory selector may stop working across macOS versions and is unsuitable for App Store distribution.
 
@@ -120,4 +120,3 @@ target/release/figma-plus --smoke-test
 ```
 
 This is an unofficial app and is not affiliated with Figma. Figma is a trademark of Figma, Inc.
-
