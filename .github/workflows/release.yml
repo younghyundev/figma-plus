@@ -1,0 +1,60 @@
+name: Release
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: [release.sh, package.sh, '.github/workflows/**', Cargo.toml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Run smoke tests locally before merging a version bump. Hosted runners lack reliable GUI access.
+jobs:
+  dry-run:
+    if: github.event_name != 'push'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          unset RUSTUP_TOOLCHAIN
+          rustup toolchain install
+          rustc --version | grep '^rustc 1\.100\.1 '
+          sh release.sh --commit "$GITHUB_SHA" --skip-smoke
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: release-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk -F'"' '/^\[/ { pkg=($0=="[package]") } pkg && /^version *=/ { print $2; exit }' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          tag="v$version"
+          remote=$(git ls-remote --tags origin "refs/tags/$tag")
+          if [ -n "$remote" ]; then exit 0; fi
+          gh api --paginate 'repos/{owner}/{repo}/releases' --jq '.[].tag_name' > "$RUNNER_TEMP/releases"
+          if grep -Fxq "$tag" "$RUNNER_TEMP/releases"; then exit 0; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          version: ${{ steps.check.outputs.version }}
+        run: |
+          git fetch --unshallow origin
+          unset RUSTUP_TOOLCHAIN
+          rustup toolchain install
+          rustc --version | grep '^rustc 1\.100\.1 '
+          sh release.sh --commit "$GITHUB_SHA" --notes "release-notes/$version.md" --publish --skip-smoke --skip-existing

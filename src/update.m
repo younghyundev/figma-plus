@@ -1,12 +1,15 @@
 #import "strip.h"
 #import "alerts.h"
 #import "self_update.h"
+#import "update_download.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 extern int fp_compare_release(const char *, const char *, const char *);
 extern void fp_reload_all(void);
 
-static NSString *const feed=@"https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json";
+static NSURL *cached;
+static BOOL downloading, showingProgress;
+static void (^showAfterProgress)(void);
 static NSString *const releases=@"https://github.com/younghyundev/figma-plus/releases";
 static NSString *current;
 static NSDictionary *available;
@@ -32,6 +35,7 @@ static int parse(NSData *data, NSString *installed, NSDictionary **result) {
     if (status==1 && result) {
         NSMutableDictionary *release=[json mutableCopy];
         if (!fp_valid_hash(json[@"sha256"])) [release removeObjectForKey:@"sha256"];
+        if (!release[@"sha256"] || !fp_valid_dmg(json[@"dmg"],version)) [release removeObjectForKey:@"dmg"];
         *result=release;
     }
     return status;
@@ -39,7 +43,9 @@ static int parse(NSData *data, NSString *installed, NSDictionary **result) {
 
 int fp_validate_json(const void *bytes, size_t length) {
     @autoreleasepool {
-        return parse([NSData dataWithBytes:bytes length:length], @"1.9.9", NULL);
+        NSDictionary *release=nil;
+        int status=parse([NSData dataWithBytes:bytes length:length], @"1.9.9", &release);
+        return release[@"dmg"] ? 2 : status;
     }
 }
 
@@ -67,16 +73,57 @@ static NSInteger manualResult(FPAlert *alert) {
     return alert.runModal;
 }
 
+static void progress(NSString *message) {
+    NSAlert *alert=[NSAlert new];
+    alert.messageText=text(@"Update",@"업데이트");
+    alert.informativeText=message;
+    showingProgress=YES;
+    [alert runModal];
+    showingProgress=NO;
+    if (showAfterProgress) {
+        void (^show)(void)=showAfterProgress;
+        showAfterProgress=nil;
+        show();
+    }
+}
+
+static void displayRelease(NSDictionary *release, NSURL *image) {
+    fp_watch_release_changed(available,release);
+    available=release;
+    cached=image;
+    for (FPStrip *strip in strips.allObjects) {
+        strip.updateButton.hidden=!available;
+        strip.needsLayout=YES;
+    }
+}
+
+static BOOL inProgress(void) {
+    if (showingProgress) return YES;
+    if (fp_install_pending()) progress(fp_install_progress());
+    else if (downloading) progress(text(@"Downloading and verifying the update.",@"업데이트를 다운로드하고 확인하고 있습니다."));
+    else return NO;
+    return YES;
+}
+
 @interface FPUpdates : NSObject
 + (void)download:(NSDictionary *)release;
++ (void)show:(id)sender;
 @end
 @implementation FPUpdates
 + (void)offer:(NSURL *)image release:(NSDictionary *)release {
-    if (fp_install_pending() || ![available isEqual:release]) return;
-    if (fp_install_location_error()) { [self download:release]; return; }
     fp_stop_watch();
+    if (inProgress()) return;
+    if (![available isEqual:release]) { [self show:nil]; return; }
+    if (fp_install_location_error()) { [self download:release]; return; }
+    NSURL *original=cached;
     if (manualResult(installDialog(release[@"version"]))!=NSAlertFirstButtonReturn) return;
+    if (inProgress()) return;
+    if (![available isEqual:release] || (original!=cached && ![original isEqual:cached])) {
+        [self show:nil];
+        return;
+    }
     fp_prepare_install(image,release,^(NSString *problem){
+        if ([cached isEqual:image]) cached=nil;
         NSAlert *error=[NSAlert new];
         error.messageText=text(@"Update Error",@"업데이트 오류");
         error.informativeText=problem;
@@ -87,7 +134,9 @@ static NSInteger manualResult(FPAlert *alert) {
 
 + (void)show:(id)sender {
     NSDictionary *release=available;
-    if (!release || fp_install_pending()) return;
+    if (inProgress()) return;
+    if (!release) { [self check:checkItem]; return; }
+    if (cached) { [self offer:cached release:release]; return; }
     if (!release[@"sha256"]) { [self download:release]; return; }
     fp_find_image(release,NO,^(NSURL *image){
         if (image) [self offer:image release:release];
@@ -120,14 +169,24 @@ static NSInteger manualResult(FPAlert *alert) {
 + (void)finish:(NSData *)data error:(NSString *)error manual:(BOOL)manual {
     NSDictionary *release=nil;
     int status=error ? -1 : parse(data,current,&release);
-    if (status>=0) {
-        fp_watch_release_changed(available,release);
-        available=release;
-        for (FPStrip *strip in strips.allObjects) {
-            strip.updateButton.hidden=!available;
-            strip.needsLayout=YES;
-        }
+    BOOL reuse=cached && [available[@"version"] isEqual:release[@"version"]] &&
+        [available[@"sha256"] isEqual:release[@"sha256"]];
+    if (status==1 && release[@"dmg"] && !reuse) {
+        displayRelease(nil,nil);
+        downloading=YES;
+        NSTimer *notice=manual ? [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:NO
+            block:^(__unused NSTimer *timer){ inProgress(); }] : nil;
+        fp_fetch_image(release,^(NSURL *image){
+            [notice invalidate];
+            downloading=NO;
+            displayRelease(release,image);
+            if (!manual) return;
+            if (showingProgress) showAfterProgress=^{ [self show:nil]; };
+            else [self show:nil];
+        });
+        return;
     }
+    if (status>=0) displayRelease(release,reuse ? cached : nil);
     if (!manual) return;
     NSString *ok=text(@"OK",@"확인");
     if (status==1) {
@@ -148,29 +207,18 @@ static NSInteger manualResult(FPAlert *alert) {
 }
 
 + (void)check:(id)sender {
-    if (busy || offline) return;
+    BOOL manual=sender && sender==checkItem;
+    if (offline) return;
+    if (manual && inProgress()) return;
+    if (busy || downloading || fp_install_pending()) {
+        if (manual) progress(text(@"Checking for updates.",@"업데이트를 확인하고 있습니다."));
+        return;
+    }
     busy=YES;
-    BOOL manual=sender==checkItem;
-    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
-    config.HTTPCookieStorage=nil;
-    config.HTTPShouldSetCookies=NO;
-    config.URLCredentialStorage=nil;
-    config.URLCache=nil;
-    config.HTTPAdditionalHeaders=@{@"User-Agent":@"figma-plus"};
-    config.requestCachePolicy=NSURLRequestReloadIgnoringLocalCacheData;
-    config.timeoutIntervalForRequest=15;
-    config.timeoutIntervalForResource=15;
-    NSURLSession *session=[NSURLSession sessionWithConfiguration:config];
-    [[session dataTaskWithURL:[NSURL URLWithString:feed] completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        NSInteger code=[(NSHTTPURLResponse *)response statusCode];
-        NSString *reason=error.localizedDescription;
-        if (!reason && code!=200) reason=[NSString stringWithFormat:@"HTTP %ld",(long)code];
-        dispatch_async(dispatch_get_main_queue(),^{
-            [self finish:data error:reason manual:manual];
-            busy=NO;
-        });
-    }] resume];
-    [session finishTasksAndInvalidate];
+    fp_fetch_feed(^(NSData *data,NSString *problem){
+        busy=NO;
+        [self finish:data error:problem manual:manual];
+    });
 }
 @end
 
@@ -195,6 +243,7 @@ void fp_install_updates(const char *version, BOOL isolated) {
     if (![app itemAtIndex:2].separatorItem) [app insertItem:NSMenuItem.separatorItem atIndex:2];
     fp_install_notifications(app,isolated);
     if (!offline) {
+        fp_clean_updates(current);
         dispatch_async(dispatch_get_main_queue(),^{ [FPUpdates check:nil]; });
         [NSTimer scheduledTimerWithTimeInterval:10800 repeats:YES block:^(NSTimer *timer){ (void)timer; [FPUpdates check:nil]; }];
     }

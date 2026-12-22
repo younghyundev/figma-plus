@@ -22,6 +22,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/alerts.h");
     println!("cargo:rerun-if-changed=src/controls.m");
     println!("cargo:rerun-if-changed=src/update.m");
+    println!("cargo:rerun-if-changed=src/update_download.h");
+    println!("cargo:rerun-if-changed=src/update_download.m");
     println!("cargo:rerun-if-changed=src/self_update.m");
     println!("cargo:rerun-if-changed=src/self_update.h");
     println!("cargo:rustc-link-lib=framework=UniformTypeIdentifiers");
@@ -33,6 +35,7 @@ fn main() {
         .file("src/titled_link.m")
         .file("src/controls.m")
         .file("src/update.m")
+        .file("src/update_download.m")
         .file("src/notify.m")
         .file("src/self_update.m")
         .file("src/groups.m")

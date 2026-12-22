@@ -114,6 +114,8 @@ static NSString *digest(NSURL *file, FPPreparation *job) {
     return hash;
 }
 
+NSString *fp_image_digest(NSURL *file) { return digest(file,nil); }
+
 // A writable disk image can also be mounted outside /Volumes.
 static BOOL onImage(NSURL *app) {
     NSURL *volume=nil;
@@ -178,7 +180,7 @@ extern int fp_quit_in_progress(void);
 
 static FPPreparation *preparing;
 static NSURL *pending, *destination;
-static BOOL exiting;
+
 
 // Only the worker touches the mount and snapshot while preparation is active.
 static BOOL cleanup(FPPreparation *job) {
@@ -227,13 +229,29 @@ static void completePreparation(FPPreparation *job, NSURL *app, NSString *proble
     if (problem) { failure(problem); return; }
     pending=job.stage;
     destination=app;
-    [NSApp terminate:nil];
+    if (!NSApp) { fp_finish_install(0); return; }
+    // terminate: runs a nested loop for NSTerminateLater. Leave the main
+    // dispatch queue first so the delegate's queued reply can run there.
+    [NSTimer scheduledTimerWithTimeInterval:0 repeats:NO block:^(__unused NSTimer *timer){
+        if (pending!=job.stage || fp_quit_in_progress()) return;
+        [NSApp terminate:nil];
+        // Approval exits via WillTerminate. A return without a reply is a veto.
+        if (pending==job.stage) fp_finish_install(0);
+    }];
 }
 
-BOOL fp_install_pending(void) { return exiting || preparing!=nil || pending!=nil; }
+BOOL fp_install_pending(void) { return preparing!=nil || pending!=nil || fp_quit_in_progress(); }
+
+NSString *fp_install_progress(void) {
+    return text(@"Preparing to install the update or quit. Please wait.",
+                @"업데이트 설치나 앱 종료를 준비하고 있습니다. 잠시 기다려 주세요.");
+}
 
 void fp_prepare_install(NSURL *image, NSDictionary *release, void (^failure)(NSString *)) {
-    if (fp_install_pending()) return;
+    if (fp_install_pending()) {
+        failure(fp_install_progress());
+        return;
+    }
     NSURL *app=NSBundle.mainBundle.bundleURL;
     NSString *identifier=NSBundle.mainBundle.bundleIdentifier;
     NSString *reason=locationError(app);
@@ -279,7 +297,7 @@ static BOOL replaceApp(NSURL *app, NSURL *stage, Trash trash, NSError **error) {
 }
 
 void fp_finish_install(int allow) {
-    exiting=allow!=0;
+
     FPPreparation *job=preparing;
     if (job) {
         job.cancelled=YES;
