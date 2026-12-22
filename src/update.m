@@ -7,7 +7,7 @@ extern int fp_compare_release(const char *, const char *, const char *);
 extern void fp_reload_all(void);
 
 static NSString *const feed=@"https://gist.githubusercontent.com/younghyundev/dccabcf435a9e483e03e26d148132b39/raw/latest.json";
-static NSString *const releases=@"https://github.com/younghyundev/figma-webview/releases";
+static NSString *const releases=@"https://github.com/younghyundev/figma-plus/releases";
 static NSString *current;
 static NSDictionary *available;
 static NSHashTable<FPStrip *> *strips;
@@ -216,7 +216,7 @@ int fp_smoke_updates(void) {
     if (checkItem.keyEquivalent.length) return 22;
     if (!strips.count) return 23;
     if (!fp_notifications_smoke(app)) return 55;
-    NSString *json=@"{\"version\":\"99999.0.0\",\"url\":\"https://github.com/younghyundev/figma-webview/releases/tag/v99999.0.0\"}";
+    NSString *json=@"{\"version\":\"99999.0.0\",\"url\":\"https://github.com/younghyundev/figma-plus/releases/tag/v99999.0.0\"}";
     FPAlert *install=installDialog(@"99999.0.0");
     if (install.window.defaultButtonCell!=install.buttons[0].cell ||
         ![install.buttons[0].keyEquivalent isEqual:@"\r"] || install.smokeEscape!=install.buttons[1] ||
