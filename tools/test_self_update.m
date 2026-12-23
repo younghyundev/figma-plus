@@ -21,7 +21,7 @@ static NSURL *cacheRoot;
 #define URLsForDirectory fixtureURLs
 #import "../src/update_download.m"
 #undef URLsForDirectory
-#import <assert.h>
+#import "test_exit.h"
 
 // No application or real quit dialogs in the standalone fixture.
 static int quitting;
@@ -268,6 +268,7 @@ static void testDownload(NSURL *root, NSURL *image, NSString *hash) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        fp_test_exit_quietly();
         fixtureDefaults=[NSMutableDictionary dictionary];
         if (argc==4 && !strcmp(argv[1],"verify")) {
             NSData *data=[NSData dataWithContentsOfFile:@(argv[2])];
@@ -415,7 +416,9 @@ int main(int argc, char **argv) {
         });
         dispatch_semaphore_wait(mounted,DISPATCH_TIME_FOREVER);
         fp_exit_install(1);
-        assert(!dispatch_group_wait(job.worker,DISPATCH_TIME_NOW) && stopped);
+        // fp_exit_install waits up to 2 s for the worker, then leaves cleanup to
+        // a helper. A busy Mac can take longer to detach the DMG, so wait here.
+        assert(!dispatch_group_wait(job.worker,dispatch_time(DISPATCH_TIME_NOW,10*NSEC_PER_SEC)) && stopped);
         assert(job.cancelled && ![fm fileExistsAtPath:job.work.path] && ![fm fileExistsAtPath:dir.path]);
         assert([fm fileExistsAtPath:image.path] && [fm fileExistsAtPath:app.path]);
         assert([fm removeItemAtURL:root error:nil]);

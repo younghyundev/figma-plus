@@ -1,5 +1,6 @@
 // clang -fobjc-arc -framework AppKit -framework WebKit -framework CoreGraphics tools/test_strip.m src/groups.m -o /tmp/test_strip
 #import "../src/strip.m"
+#import "test_exit.h"
 
 void fp_register_strip(FPStrip *strip) { (void)strip; }
 void fp_activate(void) {}
@@ -394,6 +395,7 @@ static void checkPreviewToggle(FPStrip *strip) {
 
 int main(void) {
     @autoreleasepool {
+        fp_test_exit_quietly();
         checkAliasEditor();
         [NSApplication sharedApplication];
         NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,960,120)

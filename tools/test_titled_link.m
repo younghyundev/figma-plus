@@ -1,7 +1,9 @@
 #import "../src/titled_link.m"
+#import "test_exit.h"
 
 int main(void) {
     @autoreleasepool {
+        fp_test_exit_quietly();
         for (NSString *suffix in @[@" – Figma",@" - Figma",@" | Figma"]) {
             NSString *file = [@"  ★ 파일\n 이름" stringByAppendingString:suffix];
             assert([linkTitle(file,nil) isEqual:@"파일 이름"]);

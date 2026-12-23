@@ -5,6 +5,7 @@
 extern bool fp_whats_new_due(const char *last, const char *current, bool notes, bool usedBefore);
 extern bool fp_whats_new_used_before(void);
 extern int fp_quit_in_progress(void);
+extern BOOL fp_is_tab_window(NSWindow *window);
 
 // Standalone tests substitute an in-memory store and a folder of notes.
 #ifndef FP_WHATS_NEW_DEFAULTS
@@ -20,6 +21,10 @@ extern int fp_quit_in_progress(void);
 #ifndef FP_WHATS_NEW_USED_BEFORE
 #define FP_WHATS_NEW_USED_BEFORE fp_whats_new_used_before()
 #endif
+// A test process cannot become active, so tests count focus requests.
+#ifndef FP_WHATS_NEW_FOCUS
+#define FP_WHATS_NEW_FOCUS(w) [(w) makeKeyWindow]
+#endif
 
 static NSString *const lastVersionKey=@"FPLastLaunchedVersion";
 static NSString *const releasePage=@"https://github.com/younghyundev/figma-plus/releases/tag/v";
@@ -27,6 +32,9 @@ static NSString *version, *notes;
 static NSMenuItem *helpItem;
 static NSWindow *window;
 static NSTimer *waiting;
+// The launch presentation is due and not yet seen. Wanted notes are open:
+// shown above a host, or hidden until one is free.
+static BOOL owed, wanted;
 // Notes render on the main thread, so they are bounded in bytes and lines.
 static const unsigned long long noteLimit=64<<10;
 static const NSUInteger noteLines=2000;
@@ -173,29 +181,41 @@ NSAttributedString *fp_render_notes(NSString *markdown) {
 
 #pragma mark Window
 
+// The window sees every event, and reading characters from a mouse event
+// raises, so both checks look at the type first.
 static BOOL cancelKey(NSEvent *event) {
+    if (event.type!=NSEventTypeKeyDown) return NO;
     NSEventModifierFlags held=NSEventModifierFlagCommand|NSEventModifierFlagOption|
         NSEventModifierFlagControl|NSEventModifierFlagShift;
-    return event.type==NSEventTypeKeyDown && [event.charactersIgnoringModifiers isEqual:@"\033"] &&
-        !(event.modifierFlags & held);
+    return [event.charactersIgnoringModifiers isEqual:@"\033"] && !(event.modifierFlags & held);
 }
 
 // Return and keypad Enter press OK even while the notes text has focus,
 // which would otherwise take them.
 static BOOL confirmKey(NSEvent *event) {
+    if (event.type!=NSEventTypeKeyDown) return NO;
     NSEventModifierFlags held=NSEventModifierFlagCommand|NSEventModifierFlagOption|NSEventModifierFlagControl;
     NSString *key=event.charactersIgnoringModifiers;
-    return event.type==NSEventTypeKeyDown && ([key isEqual:@"\r"] || [key isEqual:@"\003"]) &&
-        !(event.modifierFlags & held);
+    return ([key isEqual:@"\r"] || [key isEqual:@"\003"]) && !(event.modifierFlags & held);
+}
+
+// Window commands that act on the main window: the notes never become main,
+// so while they are key these go to their host.
+static BOOL hostCommand(SEL action) {
+    return action==@selector(performMiniaturize:) || action==@selector(performZoom:) ||
+        action==@selector(toggleFullScreen:);
 }
 
 @interface FPWhatsNewWindow : NSWindow
 @property(weak) NSButton *confirmButton;
 @end
 @implementation FPWhatsNewWindow
+// The host keeps its main state, its active title bar and the Window menu.
+- (BOOL)canBecomeMainWindow { return NO; }
+// Escape closes as the close button does, so it counts as seen.
 - (void)sendEvent:(NSEvent *)event {
     if (cancelKey(event)) {
-        [self close];
+        [self performClose:nil];
         return;
     }
     if (confirmKey(event) && self.confirmButton.enabled) {
@@ -204,9 +224,32 @@ static BOOL confirmKey(NSEvent *event) {
     }
     [super sendEvent:event];
 }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    NSWindow *host=self.parentWindow;
+    return host && hostCommand(item.action) ? [host validateMenuItem:item] : [super validateMenuItem:item];
+}
+- (void)performMiniaturize:(id)sender {
+    if (self.parentWindow) [self.parentWindow performMiniaturize:sender];
+    else [super performMiniaturize:sender];
+}
+- (void)performZoom:(id)sender {
+    if (self.parentWindow) [self.parentWindow performZoom:sender];
+    else [super performZoom:sender];
+}
+- (void)toggleFullScreen:(id)sender {
+    if (self.parentWindow) [self.parentWindow toggleFullScreen:sender];
+    else [super toggleFullScreen:sender];
+}
 @end
 
-@interface FPWhatsNew : NSObject <NSMenuItemValidation>
+@interface FPWhatsNew : NSObject <NSMenuItemValidation, NSWindowDelegate>
+@end
+// Counts presses of a button whose action a check borrows.
+@interface FPEventCount : NSObject
+@property int hits;
+@end
+@implementation FPEventCount
+- (void)hit:(id)sender { self.hits++; }
 @end
 static FPWhatsNew *controller;
 
@@ -218,6 +261,9 @@ static NSWindow *makeWindow(NSString *markdown, NSString *current) {
     FPWhatsNewWindow *panel=[[FPWhatsNewWindow alloc] initWithContentRect:NSMakeRect(0,0,width,height)
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:YES];
     panel.releasedWhenClosed=NO;
+    panel.delegate=controller;
+    // Out of the ⌘` cycle, and shown with a host in a full screen Space.
+    panel.collectionBehavior=NSWindowCollectionBehaviorIgnoresCycle|NSWindowCollectionBehaviorFullScreenAuxiliary;
     panel.title=[NSString stringWithFormat:text(@"What’s New in figma-plus %@",@"figma-plus %@의 새로운 기능"),current];
     NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,bar,width,height-bar)];
     scroll.hasVerticalScroller=YES;
@@ -262,56 +308,168 @@ static void stopWaiting(void) {
     waiting=nil;
 }
 
-// YES only once the window is on screen. Notes that render to nothing count
-// as missing for this run, and nothing is remembered.
+// A Figma window with tabs on screen: not minimized, not closing. Tab
+// Memory History, panels and sheets never hold the notes.
+static BOOL hostable(NSWindow *candidate, NSWindow *closing) {
+    return candidate && candidate!=window && candidate!=closing && candidate.visible && fp_is_tab_window(candidate);
+}
+
+// Any sheet keeps the notes away until it ends, so they neither cover its
+// buttons nor take its focus.
+static BOOL sheetOpen(NSArray<NSWindow *> *windows) {
+    for (NSWindow *candidate in windows)
+        if (candidate.attachedSheet) return YES;
+    return NO;
+}
+
+// The main window if it can hold the notes, or else the frontmost one that can.
+static NSWindow *chooseHost(NSArray<NSWindow *> *ordered, NSWindow *main, NSWindow *closing) {
+    if (hostable(main,closing)) return main;
+    for (NSWindow *candidate in ordered)
+        if (hostable(candidate,closing)) return candidate;
+    return nil;
+}
+
+static NSWindow *freeHost(NSWindow *closing) {
+    return sheetOpen(NSApp.windows) ? nil : chooseHost(NSApp.orderedWindows,NSApp.mainWindow,closing);
+}
+
+// Centred over the host on its screen rather than on whichever screen is main.
+static void placeOver(NSWindow *host) {
+    NSRect area=host.frame, frame=window.frame;
+    NSRect screen=(host.screen ?: NSScreen.mainScreen).visibleFrame;
+    CGFloat x=MAX(NSMinX(screen),MIN(NSMidX(area)-NSWidth(frame)/2,NSMaxX(screen)-NSWidth(frame)));
+    CGFloat y=MAX(NSMinY(screen),MIN(NSMidY(area)-NSHeight(frame)/2,NSMaxY(screen)-NSHeight(frame)));
+    [window setFrameOrigin:NSMakePoint(round(x),round(y))];
+}
+
+// Off the host's screen, or not wholly on it, as after the host changed to a
+// window on another display.
+static BOOL offScreenOf(NSWindow *host) {
+    NSScreen *screen=host.screen;
+    return screen && (window.screen!=screen || !NSContainsRect(screen.frame,window.frame));
+}
+
+// A child window stays above its host, so a host brought forward by session
+// restore, a tab switch or a click never hides the notes, and they follow it
+// across screens and Spaces. Attaching to a visible host shows them.
+static void attach(NSWindow *host) {
+    if (window.parentWindow!=host) {
+        [window.parentWindow removeChildWindow:window];
+        [host addChildWindow:window ordered:NSWindowAbove];
+    }
+    if (offScreenOf(host)) placeOver(host);
+}
+
+// Hidden while no host is free; never left alone on screen.
+static void hide(void) {
+    [window.parentWindow removeChildWindow:window];
+    [window orderOut:nil];
+}
+
+// Open notes go above the free host, or hide until there is one: after a
+// sheet ends, a host closes, minimizes or returns, or another becomes main.
+static void refresh(NSWindow *closing) {
+    if (!wanted || !window) return;
+    NSWindow *host=freeHost(closing);
+    if (host) attach(host);
+    else hide();
+}
+
+// Opens the notes: YES once on screen above a host. With none free, such as
+// while a sheet is open, they stay hidden and show as soon as one is.
 static BOOL present(void) {
     if (!notes) return NO;
     if (!window) window=makeWindow(notes,version);
     if (!window) {
         notes=nil;
+        owed=NO;
         helpItem.enabled=NO;
         stopWaiting();
         return NO;
     }
+    wanted=YES;
+    NSWindow *host=freeHost(nil);
+    if (!host) {
+        hide();
+        return NO;
+    }
+    if (!window.visible) placeOver(host);
+    attach(host);
     [window makeKeyAndOrderFront:nil];
     return window.visible;
 }
 
-// Shown once: the version is remembered only after the window appeared, so
-// a quit or a failure before that leaves the old version to try again.
-static void finishWaiting(void) {
-    stopWaiting();
+// Seen only when the person closes the notes: OK, Open Release Page, Return,
+// Escape, the close button or ⌘W. Showing them, focus, covering windows and
+// activation say nothing, and notes still open at quit show again next launch.
+static void remember(void) {
+    if (!owed) return;
+    owed=NO;
     [FP_WHATS_NEW_DEFAULTS setObject:version forKey:lastVersionKey];
 }
+
+static void dismiss(void) {
+    remember();
+    [window close];
+}
+
+static void onScreen(void) { stopWaiting(); }
 
 @implementation FPWhatsNew
 - (BOOL)validateMenuItem:(NSMenuItem *)item { return item!=helpItem || notes!=nil; }
 // Opening it from Help first also counts as the launch presentation.
 - (void)show:(id)sender {
-    if (FP_WHATS_NEW_PRESENT() && waiting) finishWaiting();
+    if (FP_WHATS_NEW_PRESENT()) onScreen();
 }
-- (void)confirm:(id)sender { [window close]; }
+- (void)confirm:(id)sender { dismiss(); }
 - (void)openPage:(id)sender {
     [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:[releasePage stringByAppendingString:version]]];
-    [window close];
+    dismiss();
+}
+// The close button, ⌘W and Escape. A plain close, as at quit, asks nothing.
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    if (sender==window) remember();
+    return YES;
+}
+// Notes not yet seen take the focus when the app becomes active, so they
+// close with Escape straight away. Not over a sheet, which keeps it.
+- (void)activated:(NSNotification *)note {
+    refresh(nil);
+    if (owed && window.visible && !sheetOpen(NSApp.windows)) FP_WHATS_NEW_FOCUS(window);
+}
+- (void)becameMain:(NSNotification *)note { refresh(nil); }
+- (void)sheetBegins:(NSNotification *)note {
+    if (wanted) hide();
+}
+- (void)sheetEnded:(NSNotification *)note { refresh(nil); }
+- (void)minimized:(NSNotification *)note {
+    if (note.object==window.parentWindow) refresh(nil);
+}
+- (void)restored:(NSNotification *)note { refresh(nil); }
+- (void)closing:(NSNotification *)note {
+    if (!window) return;
+    if (note.object==window) {
+        wanted=NO;
+        [window.parentWindow removeChildWindow:window];
+    } else if (note.object==window.parentWindow) {
+        refresh(note.object);
+    }
 }
 @end
 
-// The window never blocks launch. It waits for a visible window and stays
-// away from a quit decision, a modal alert or a sheet.
+// The window never blocks launch. It waits for a visible Figma window and
+// stays away from a quit decision, a modal alert or a sheet.
 static BOOL readyToPresent(NSArray<NSWindow *> *windows, BOOL modal) {
-    if (fp_quit_in_progress() || modal) return NO;
-    BOOL visible=NO;
-    for (NSWindow *candidate in windows) {
-        if (candidate.attachedSheet) return NO;
-        if (candidate!=window && candidate.visible && candidate.canBecomeMainWindow) visible=YES;
-    }
-    return visible;
+    if (fp_quit_in_progress() || modal || sheetOpen(windows)) return NO;
+    for (NSWindow *candidate in windows)
+        if (hostable(candidate,nil)) return YES;
+    return NO;
 }
 
 static void presentationTick(NSArray<NSWindow *> *windows, BOOL modal) {
     if (!waiting || !readyToPresent(windows,modal)) return;
-    if (FP_WHATS_NEW_PRESENT()) finishWaiting();
+    if (FP_WHATS_NEW_PRESENT()) onScreen();
 }
 
 static void presentWhenReady(void) {
@@ -322,13 +480,34 @@ static void presentWhenReady(void) {
     [NSRunLoop.mainRunLoop addTimer:waiting forMode:NSDefaultRunLoopMode];
 }
 
+// With notes to show, open notes follow their windows in every run; isolated
+// runs (smoke, probe) only never remember. One controller serves every
+// install, so the window's buttons and delegate keep their target.
+static void observe(BOOL watching) {
+    NSNotificationCenter *center=NSNotificationCenter.defaultCenter;
+    [center removeObserver:controller];
+    if (!watching) return;
+    void (^watch)(SEL, NSNotificationName)=^(SEL selector, NSNotificationName name){
+        [center addObserver:controller selector:selector name:name object:nil];
+    };
+    watch(@selector(activated:),NSApplicationDidBecomeActiveNotification);
+    watch(@selector(becameMain:),NSWindowDidBecomeMainNotification);
+    watch(@selector(sheetBegins:),NSWindowWillBeginSheetNotification);
+    watch(@selector(sheetEnded:),NSWindowDidEndSheetNotification);
+    watch(@selector(minimized:),NSWindowDidMiniaturizeNotification);
+    watch(@selector(restored:),NSWindowDidDeminiaturizeNotification);
+    watch(@selector(closing:),NSWindowWillCloseNotification);
+}
+
 // Appended after the existing Help items, which keep their places. muda
 // turns off automatic enabling, so the item's state is set directly.
 // Isolated runs (smoke, probe) never read or write the remembered version.
 void fp_install_whats_new(NSMenu *help, const char *current, BOOL isolated) {
     version=@(current);
     notes=bundledNotes(version);
-    controller=[FPWhatsNew new];
+    owed=NO;
+    if (!controller) controller=[FPWhatsNew new];
+    observe(notes!=nil);
     if (help.numberOfItems) [help addItem:NSMenuItem.separatorItem];
     helpItem=[help addItemWithTitle:text(@"What’s New",@"새로운 기능") action:@selector(show:) keyEquivalent:@""];
     helpItem.target=controller;
@@ -337,8 +516,48 @@ void fp_install_whats_new(NSMenu *help, const char *current, BOOL isolated) {
     id defaults=FP_WHATS_NEW_DEFAULTS;
     NSString *last=[defaults objectForKey:lastVersionKey];
     if (![last isKindOfClass:NSString.class]) last=nil;
-    if (fp_whats_new_due(last.UTF8String,version.UTF8String,notes!=nil,FP_WHATS_NEW_USED_BEFORE)) presentWhenReady();
+    owed=fp_whats_new_due(last.UTF8String,version.UTF8String,notes!=nil,FP_WHATS_NEW_USED_BEFORE);
+    if (owed) presentWhenReady();
     else if (![last isEqual:version]) [defaults setObject:version forKey:lastVersionKey];
+}
+
+// Clicks and other events go through sendEvent: untouched; reading their
+// characters would raise. Return reaches OK and Escape closes. The sample is
+// off screen, so the click lands on the bare corner of its button bar.
+static int checkEvents(FPWhatsNewWindow *sample) {
+    NSButton *ok=sample.confirmButton;
+    id target=ok.target;
+    SEL action=ok.action;
+    __block int closed=0;
+    id token=[NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:sample
+        queue:nil usingBlock:^(__unused NSNotification *note){ closed++; }];
+    FPEventCount *count=[FPEventCount new];
+    ok.target=count;
+    ok.action=@selector(hit:);
+    int result=0;
+    @try {
+        for (NSNumber *type in @[@(NSEventTypeLeftMouseDown),@(NSEventTypeLeftMouseUp),@(NSEventTypeRightMouseDown),
+                                 @(NSEventTypeRightMouseUp),@(NSEventTypeOtherMouseDown),@(NSEventTypeMouseMoved)])
+            [sample sendEvent:[NSEvent mouseEventWithType:type.unsignedIntegerValue location:NSMakePoint(4,4)
+                modifierFlags:0 timestamp:0 windowNumber:sample.windowNumber context:nil eventNumber:0
+                clickCount:1 pressure:1]];
+        if (count.hits || closed) result=1;
+        NSEvent *(^key)(NSString *)=^NSEvent *(NSString *character){
+            return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                windowNumber:sample.windowNumber context:nil characters:character charactersIgnoringModifiers:character
+                isARepeat:NO keyCode:[character isEqual:@"\033"] ? 53 : 36];
+        };
+        [sample sendEvent:key(@"\r")];
+        if (!result && (count.hits!=1 || closed)) result=2;
+        [sample sendEvent:key(@"\033")];
+        if (!result && closed!=1) result=3;
+    } @catch (NSException *exception) {
+        result=4;
+    }
+    ok.target=target;
+    ok.action=action;
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+    return result;
 }
 
 static NSView *find(NSView *root, NSString *identifier) {
@@ -378,6 +597,7 @@ int fp_smoke_whats_new(void) {
     };
     if (!confirmKey(key(@"\r",0)) || !confirmKey(key(@"\003",0)) || confirmKey(key(@"\r",NSEventModifierFlagCommand)) ||
         confirmKey(key(@"\033",0)) || !cancelKey(key(@"\033",0)) || cancelKey(key(@"\r",0))) return 69;
+    if (checkEvents((FPWhatsNewWindow *)sample)) return 69;
     return 0;
 }
 
