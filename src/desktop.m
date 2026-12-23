@@ -275,6 +275,12 @@ static FPDesktop *controller(void *raw) {
     return objc_getAssociatedObject((__bridge NSWindow *)raw,&toolbarKey);
 }
 
+// A Figma window with a tab strip, as fp_install set up. What's New stays
+// above these only, never above Tab Memory History or a panel.
+BOOL fp_is_tab_window(NSWindow *window) {
+    return window && objc_getAssociatedObject(window,&toolbarKey)!=nil;
+}
+
 void fp_defer_wake(void *raw,const char *key) {
     __weak FPDesktop *desktop=controller(raw);
     NSString *command=[@"wake-selected/" stringByAppendingString:[NSString stringWithUTF8String:key]];

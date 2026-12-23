@@ -5,7 +5,7 @@ static NSMutableDictionary *testDefaults;
 #import "../src/alerts.h"
 #import "../src/self_update.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#import <assert.h>
+#import "test_exit.h"
 
 static int alerts, searches, watches, feeds, offers, downloads, stops;
 static NSData *feed;
@@ -103,6 +103,7 @@ static NSData *json(NSDictionary *release) {
 
 int main(void) {
     @autoreleasepool {
+        fp_test_exit_quietly();
         current=@"1.0.0";
         testDefaults=[NSMutableDictionary dictionary];
         NSMutableDictionary *base=[@{@"version":@"2.0.0",

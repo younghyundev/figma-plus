@@ -23,8 +23,9 @@ cc test-update-ui -framework AppKit -framework Security -framework UniformTypeId
 cc test-update-quit -framework AppKit -framework Security tools/test_update_quit.m "$out/libquit_fixture.a"
 cc test-titled-link -framework AppKit -framework WebKit tools/test_titled_link.m
 cc test-whats-new -framework AppKit tools/test_whats_new.m "$out/libwhats_new_fixture.a"
+cc test-alert-keys -framework AppKit -framework WebKit tools/test_alert_keys.m
 
-for test in test-self-update test-update-ui test-update-quit test-titled-link test-whats-new; do
+for test in test-self-update test-update-ui test-update-quit test-titled-link test-whats-new test-alert-keys; do
     echo "== $test"
     (cd "$out" && "./$test")
 done

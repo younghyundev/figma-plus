@@ -3,8 +3,8 @@
 // Runs AppKit's terminate path with the real unsaved.m, self_update.m and the
 // Rust quit state machine (src/quit_state.rs). Each case is a child process.
 #import <AppKit/AppKit.h>
-#import <assert.h>
 #import <unistd.h>
+#import "test_exit.h"
 
 static NSMutableDictionary *fixtureDefaults;
 #define FP_UPDATE_DEFAULTS fixtureDefaults
@@ -228,6 +228,7 @@ static void check(NSString *binary, NSString *name, BOOL installed, BOOL staged)
 
 int main(int argc,char **argv) {
     @autoreleasepool {
+        fp_test_exit_quietly();
         if (argc==1) {
             NSDictionary<NSString *,NSNumber *> *cases=@{
                 @"native-no":@NO, @"native-yes":@YES, @"race-no":@NO, @"race-yes":@YES,

@@ -146,8 +146,9 @@ static void beginReload(void) {
 
 // Setting Escape on the default button clears AppKit's Return binding.
 @implementation FPAlert
+// Key events only: reading characters from any other event raises.
 - (NSButton *)dismissButtonForEvent:(NSEvent *)event {
-    if (![event.charactersIgnoringModifiers isEqual:@"\033"] ||
+    if (event.type!=NSEventTypeKeyDown || ![event.charactersIgnoringModifiers isEqual:@"\033"] ||
         (event.modifierFlags & (modifiers|NSEventModifierFlagControl))) return nil;
     return self.buttons[self.dismissIndex];
 }
